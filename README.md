@@ -60,7 +60,7 @@ picker.
 | `index` | an index, alias, data stream or pattern; required for `search` | all indices, for `indices-list` |
 | `query` | a query in the query string syntax | `*` |
 | `tsfield` | the timestamp field | the cluster's `tsfield` |
-| `fields`, `exclude_fields` | fields to include or to leave out, separated by commas | all |
+| `fields`, `exclude_fields` | fields to include or to leave out, separated by commas, in quotes | all |
 | `limit` | the most events | 10000 |
 | `include_es` | adds `es_index` and `es_id` | `false` |
 | `include_raw` | adds the document as JSON in `_raw` | `false` |
@@ -71,6 +71,8 @@ picker.
 - Events come newest first, as from Splunk's own searches, so `limit` keeps the latest; they are paged with a point
   in time. With `no_timestamp=true` they come in index order.
 - Objects become dotted field names, lists several values; `true` and `false` stay words.
+- A list of fields needs quotes: Splunk splits an unquoted value at its commas, so `fields=message,host.name` gives
+  `ess` only `message`, and the rest is ignored.
 - The timestamp is read as ISO 8601 text, or as milliseconds since 1970, Elasticsearch's default formats; a time
   without a zone is UTC. Events whose timestamp can't be read have an empty `_time`, with a warning.
 - The old options `earliest`, `latest`, `stype`, `scan`, `use_ssl` and `verify_certs` are gone: the time range comes
@@ -98,12 +100,12 @@ in `local/elasticsplunk.json` as the table, in the search's time range.
 | --- | --- | --- |
 | `eaddr` | the cluster's name | required |
 | `index` | an index, alias, data stream or pattern | required |
-| `correlate_fields` | the record's fields to match, separated by commas; `record_field=index_field` where the names differ | required |
+| `correlate_fields` | the record's fields to match, separated by commas, in quotes; `record_field=index_field` where the names differ | required |
 | `match_any` | a document matches on any of the fields, not all | `false` |
 | `return_mv` | one record with every hit's values in each `es.` field, not a record per hit | `false` |
 | `query` | a query in the query string syntax, besides the fields | `*` |
 | `tsfield` | the timestamp field | the cluster's `tsfield` |
-| `fields`, `exclude_fields` | the documents' fields to include or to leave out, separated by commas | all |
+| `fields`, `exclude_fields` | the documents' fields to include or to leave out, separated by commas, in quotes | all |
 | `limit` | the most hits per record, up to 10000 | 10000 |
 | `include_es` | adds `es._index` and `es._id` | `false` |
 | `include_raw` | adds the document as JSON in `es._raw` | `false` |
@@ -151,7 +153,7 @@ on 127.0.0.1, and check that the search's session key appears in no output or lo
 ## Search
 ```
 | ess eaddr=lab index=logs-* query="level:error AND host.name:web*"
-| ess eaddr=lab index=logs-* fields=message,host.name limit=500 include_es=true
+| ess eaddr=lab index=logs-* fields="message,host.name" limit=500 include_es=true
 ```
 
 ## List indices
