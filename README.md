@@ -6,9 +6,10 @@ A Search command to explore Elasticsearch data within Splunk.
 **State:** being ported to Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python 3.13.
 So far the bundled splunklib and urllib3 are current releases, the commands are registered for Splunk's newer search
 command protocol, `bin/elasticsplunk_client.py` talks to all three servers over urllib3, and
-`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess` is ported and
-tested against fake servers, not yet on Splunk. `esscorrelate` and `essupdate` aren't ported: they don't compile, and
-their examples below describe the old options.
+`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess` is ported, and
+tested against fake servers and on Splunk Enterprise 10.9 against Elasticsearch 9.6 and OpenSearch 3.10.
+`esscorrelate` is ported and tested against fake servers, not yet on Splunk. `essupdate` isn't ported: it doesn't
+compile, and its example below describes the old options.
 
 # Requirements
 - Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
@@ -89,10 +90,44 @@ On OpenSearch, a user with these permissions on only some indices needs `index=`
 `ess` asks about all indices, and OpenSearch refuses the whole request. Elasticsearch lists only the indices the user
 may see.
 
+# The esscorrelate command
+`esscorrelate` adds to each record the documents whose fields match the record's, like `lookup` with a cluster set up
+in `local/elasticsplunk.json` as the table, in the search's time range.
+
+| Option | Value | Default |
+| --- | --- | --- |
+| `eaddr` | the cluster's name | required |
+| `index` | an index, alias, data stream or pattern | required |
+| `correlate_fields` | the record's fields to match, separated by commas; `record_field=index_field` where the names differ | required |
+| `match_any` | a document matches on any of the fields, not all | `false` |
+| `return_mv` | one record with every hit's values in each `es.` field, not a record per hit | `false` |
+| `query` | a query in the query string syntax, besides the fields | `*` |
+| `tsfield` | the timestamp field | the cluster's `tsfield` |
+| `fields`, `exclude_fields` | the documents' fields to include or to leave out, separated by commas | all |
+| `limit` | the most hits per record, up to 10000 | 10000 |
+| `include_es` | adds `es._index` and `es._id` | `false` |
+| `include_raw` | adds the document as JSON in `es._raw` | `false` |
+| `no_timestamp` | no time range, sort or `es._time` | `false` |
+| `convert_timestamp` | adds `es._time`, the document's timestamp | `true` |
+
+- The record comes out unchanged, `_time` included, with the document's fields added as `es.<name>` (for example
+  `es.source.ip`): once per hit, newest first, or once with `return_mv=true`. A record with no hits comes out once,
+  as it came, and so does a record without values for the fields it needs: all of them, or one with
+  `match_any=true`.
+- A field with several values matches on any of them. Values match as the index's `match` query reads them: a
+  keyword field must equal the value, a text field matches on its words.
+- One search per record, with no point in time: hits beyond the index's result window, 10,000 by default, aren't
+  returned. Records with the same values are searched once; the last 1,000 sets of values are kept.
+- `esscorrelate` runs on the search head, where the configuration and the secrets are.
+- The old options `earliest`, `latest`, `stype`, `scan`, `use_ssl` and `verify_certs` are gone, as from `ess`.
+
+The user in the configuration needs the index privilege `read` (Elasticsearch) or the action group `read`
+(OpenSearch) on `index`.
+
 # Included libraries
 - splunklib from splunk-sdk-python 3.0.2, and urllib3 2.8.1. Each comes with its `.dist-info` folder from the
   release's wheel: splunklib reads its own version from it for every request to Splunk.
-- elasticsearch-py 6.0.0, for `esscorrelate` and `essupdate` until they are ported.
+- elasticsearch-py 6.0.0, for `essupdate` until it is ported.
 
 # Tests
 From the repository root, with Python 3.13:
@@ -107,9 +142,9 @@ licence files), and that `default/commands.conf` uses only settings Splunk allow
 client in `bin/elasticsplunk_client.py` against a fake and against local servers on 127.0.0.1: paging, failover,
 errors, and TLS with a made-up CA, for which they need the `openssl` command (skipped without it). They try the
 settings in `bin/elasticsplunk_config.py` with made-up files, and the reading of secrets through splunklib against a
-fake splunkd on 127.0.0.1; its answers follow Splunk's REST API reference, not yet a real Splunk's. They run `ess` as
-Splunk does, from a copy of the app with Splunk's messages on standard input, against a fake cluster on 127.0.0.1, and
-check that the search's session key appears in no output or log.
+fake splunkd on 127.0.0.1; its answers follow Splunk's REST API reference, not yet a real Splunk's. They run `ess` and
+`esscorrelate` as Splunk does, from a copy of the app with Splunk's messages on standard input, against a fake cluster
+on 127.0.0.1, and check that the search's session key appears in no output or log.
 
 # Examples
 
@@ -131,7 +166,8 @@ check that the search's session key appears in no output or log.
 
 ## Correlation
 ```
-<splunk command> | esscorrelate correlate_fields="src_ip,dest_ip" eaddr="https://node1:9200,https://node2:9200" index=indexname tsfield="@timestamp" query="field:value AND host:host*"
+<splunk search> | esscorrelate eaddr=lab index=alerts-* correlate_fields="src_ip=source.ip" query="event.kind:alert"
+<splunk search> | esscorrelate eaddr=lab index=logs-* correlate_fields="src_ip=source.ip,dest_ip=destination.ip" match_any=true return_mv=true fields=user.name
 ```
 
 ### Update Elasticsearch document

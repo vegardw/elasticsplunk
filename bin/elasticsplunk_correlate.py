@@ -3,356 +3,192 @@
 # streaming command that correlates a chosen field from a pipeline with Elasticsearch
 #
 # Written by Vegard Wærp, heavily based on ElasticSplunk by Bruno Moura
+# Ported to Elasticsearch 9, OpenSearch 3, Splunk's newer search command protocol and Python 3.13 by Vegard Wærp
 #
+"""The esscorrelate command: for each record in the pipeline, the documents of a cluster set up in
+local/elasticsplunk.json (eaddr) whose fields match the record's correlation fields.
 
-import os
-import sys
-import re
-import time
+- correlate_fields: the record's fields to match, each with the index's name for it after an equals sign where the
+  names differ ("src_ip=source.ip,user"). All must match, or one with match_any=true. A field with several values
+  matches on any of them; a record without values for the fields it needs isn't searched.
+- One search per record, on index, in the search's time range, newest first, up to limit hits (at most 10,000, the
+  servers' default result window). Records with the same values are searched once: the last CACHE_SIZE sets of
+  values are kept.
+- The record itself comes out unchanged, with the hits' fields added as es.<name>: once for each hit, or once with
+  each es. field holding the values of all hits (return_mv=true). A record with no hits comes out once, as it came.
+
+Errors from the cluster, the config or the secret storage end the search with their message.
+"""
+
+import collections
+import copy
 import json
-import calendar
-from datetime import datetime
-from elasticsearch import Elasticsearch, helpers
-from splunklib.searchcommands import \
-    dispatch, StreamingCommand, Configuration, Option, validators
+import sys
 
-# Time units for relative time conversion
-UNITS = {
-    "s": 1,
-    "m": 60,
-    "h": 3600,
-    "d": 86400,
-    "M": 2592000,
-    "y": 31104000,
-}
+from splunklib.searchcommands import Configuration, Option, StreamingCommand, dispatch, validators
 
-# Elasticsearch document metadata keys
-KEYS_ELASTIC = ("_index", "_type", "_id", "_score")
-KEY_ELASTIC_SOURCE = "_source"
+import elasticsplunk_config
+from elasticsplunk import epoch, flatten, search_body, source_value  # ess's helpers; its dispatch() needs __main__
+from elasticsplunk_client import ClientError, ConfigError
 
-# Config keys
-KEY_CONFIG_CORRELATE_FIELDS = "correlate_fields"
-KEY_CONFIG_EADDR = "hosts"
-KEY_CONFIG_TIMESTAMP = "tsfield"
-KEY_CONFIG_USE_SSL = "use_ssl"
-KEY_CONFIG_VERIFY_CERTS = "verify_certs"
-KEY_CONFIG_FIELDS = "fields"
-KEY_CONFIG_EXCLUDE_FIELDS = "exclude_fields"
-KEY_CONFIG_SOURCE_TYPE = "stype"
-KEY_CONFIG_LATEST = "latest"
-KEY_CONFIG_EARLIEST = "earliest"
-KEY_CONFIG_SCAN = "scan"
-KEY_CONFIG_INDEX = "index"
-KEY_CONFIG_INCLUDE_ES = "include_es"
-KEY_CONFIG_INCLUDE_RAW = "include_raw"
-KEY_CONFIG_LIMIT = "limit"
-KEY_CONFIG_QUERY = "query"
-KEY_CONFIG_NO_TIMESTAMP = "no_timestamp"
-KEY_CONFIG_CONVERT_TIMESTAMP = "convert_timestamp"
-KEY_CONFIG_RETURN_MV = "return_mv"
-KEY_CONFIG_MATCH_ANY = "match_any"
-
-# Splunk keys
-KEY_SPLUNK_TIMESTAMP = "_time"
-KEY_SPLUNK_EARLIEST = "startTime"
-KEY_SPLUNK_LATEST = "endTime"
-KEY_SPLUNK_RAW = "_raw"
-
-# Default time range
-DEFAULT_EARLIEST = "now-24h"
-DEFAULT_LATEST = "now"
+PREFIX = "es."
+MAX_HITS = 10000  # index.max_result_window's default on both servers
+CACHE_SIZE = 1000
 
 
-@Configuration()
+def correlation_fields(names):
+    """(record field, index field) pairs from correlate_fields' entries: "name" or "record_name=index_name"."""
+    pairs = []
+    for entry in names or ():
+        parts = [part.strip() for part in entry.split("=")]
+        if len(parts) > 2 or not all(parts):
+            raise ConfigError(f"correlate_fields: {entry!r} is a field name, or record_field=index_field")
+        pairs.append((parts[0], parts[-1]))
+    if not pairs:
+        raise ConfigError("correlate_fields names no fields")
+    return pairs
+
+
+def record_values(record, field):
+    """A record field's values, without empty ones: Splunk gives a multivalue field as a list."""
+    value = record.get(field)
+    values = value if isinstance(value, list) else [value]
+    return tuple(v for v in values if v not in (None, ""))
+
+
+def correlation_clauses(pairs, record, match_any):
+    """The query clauses that match the record, and the values they use; None when the record isn't searched."""
+    used = [(index_field, record_values(record, record_field)) for record_field, index_field in pairs]
+    if match_any:
+        used = [(field, values) for field, values in used if values]
+    if not used or not all(values for _, values in used):
+        return None, None
+    clauses = []
+    for field, values in used:
+        matches = [{"match": {field: value}} for value in values]
+        clauses.append(matches[0] if len(matches) == 1 else {"bool": {"should": matches, "minimum_should_match": 1}})
+    if match_any and len(clauses) > 1:
+        clauses = [{"bool": {"should": clauses, "minimum_should_match": 1}}]
+    return clauses, tuple(used)
+
+
+def merge(hits_fields):
+    """One set of fields from several hits' fields: each field's values in the hits' order."""
+    merged = {}
+    for fields in hits_fields:
+        for name, value in fields.items():
+            merged.setdefault(name, []).extend(value if isinstance(value, list) else [value])
+    return {name: values[0] if len(values) == 1 else values for name, values in merged.items()}
+
+
+@Configuration(distributed=False)  # the config and the secrets are on the search head
 class ElasticSplunkCorrelate(StreamingCommand):
-    correlate_fields = Option(require=True, default=None, doc="Fields to correlate")
-    match_any = Option(require=False, default=False, doc="Return results all results that match any of the correlation fields")
-    return_mv = Option(require=False, default=False, doc="Return multivalue fields instead of separate records")
-    eaddr = Option(require=False, default="127.0.0.1 9200", doc="server:port,server:port or config item")
-    index = Option(require=False, default=None, doc="Index to search")
-    scan = Option(require=False, default=False, doc="Perform a scan search")
-    stype = Option(require=False, default=None, doc="Source/doc_type")
-    tsfield = Option(require=False, default="@timestamp", doc="Field holding the event timestamp")
-    query = Option(require=False, default="*", doc="Query string in ES DSL")
-    fields = Option(require=False, default=None, doc="Only include selected fields")
-    exclude_fields = Option(require=False, default=None, doc="Exclude selected fields")
-    limit = Option(require=False, default=10000, doc="Max number of hits")
-    include_es = Option(require=False, default=False, doc="Include Elasticsearch relevant fields")
-    include_raw = Option(require=False, default=False, doc="Include event source")
-    use_ssl = Option(require=False, default=None, doc="Use SSL")
-    verify_certs = Option(require=False, default=None, doc="Verify SSL Certificates")
-    no_timestamp = Option(require=False, default=False, doc="Elastic data has no timestamps, generate dummy")
-    convert_timestamp = Option(require=False, default=True, doc="Convert timestamps from text to unix timestamp")
-    earliest = Option(require=False, default=None,
-                      doc="Earliest event, format relative eg. now-4h or 2016-11-18T23:45:00")
-    latest = Option(require=False, default=None,
-                      doc="Latest event, format 2016-11-17T23:45:00")
+    """For each record, the documents whose fields match its correlation fields."""
 
-    @staticmethod
-    def parse_dates(time_value):
-        """Parse relative dates if specified"""
+    eaddr = Option(require=True, doc="The cluster's name in local/elasticsplunk.json")
+    index = Option(require=True, doc="Index, alias, data stream or pattern")
+    correlate_fields = Option(require=True, validate=validators.List(),
+                              doc="Record fields to match, as record_field=index_field where the names differ")
+    match_any = Option(require=False, default=False, validate=validators.Boolean(),
+                       doc="Match on any of the correlation fields, not all")
+    return_mv = Option(require=False, default=False, validate=validators.Boolean(),
+                       doc="One record with multivalue es. fields, instead of one record per hit")
+    tsfield = Option(require=False, default=None, doc="Field holding the event timestamp; default: the cluster's")
+    query = Option(require=False, default="*", doc="Query in query_string syntax, besides the correlation")
+    fields = Option(require=False, default=None, validate=validators.List(), doc="Only include these fields")
+    exclude_fields = Option(require=False, default=None, validate=validators.List(), doc="Leave out these fields")
+    limit = Option(require=False, default=MAX_HITS, validate=validators.Integer(minimum=1, maximum=MAX_HITS),
+                   doc="Max number of hits per record")
+    include_es = Option(require=False, default=False, validate=validators.Boolean(),
+                        doc="Add es._index and es._id")
+    include_raw = Option(require=False, default=False, validate=validators.Boolean(),
+                         doc="Add the document as JSON in es._raw")
+    no_timestamp = Option(require=False, default=False, validate=validators.Boolean(),
+                          doc="No time range, sort or es._time")
+    convert_timestamp = Option(require=False, default=True, validate=validators.Boolean(),
+                               doc="Add es._time, the hit's timestamp in seconds")
 
-        if isinstance(time_value, int):
-            return time_value
+    _run = None  # what the whole run shares, across Splunk's chunks of records: see _setup
 
-        if re.search(r"^now$", time_value):
-            return int(time.time())
+    def _register(self, record):
+        """Register a record's fields and return it: splunklib writes, for each chunk, the fields of its first record
+        and those registered through add_field."""
+        for name, value in record.items():
+            self.add_field(record, name, value)
+        return record
 
-        match = re.search(r"^now-(\d+)([a-zA-Z])$", time_value)
-        if match:
-            multi, unit = match.groups()
-            return int(multi) * UNITS[unit]
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%d")))
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}T\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%dT%H")))
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%dT%H:%M")))
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%dT%H:%M:%S")))
-
-    @staticmethod
-    def to_epoch(timestring):
-        """Convert UTC date string returned by elasticsearch to epoch"""
-        dt = datetime.strptime(timestring, "%Y-%m-%dT%H:%M:%S.%fZ")
-        return str(calendar.timegm(dt.timetuple())) + "." + str(dt.microsecond)
-    
-    def _get_search_config(self):
-        """Parse and configure search parameters"""
-
-        # Load default configs if available
-        app_path = os.path.dirname(os.path.abspath(__file__)) + "/.."
-        local_config = "{0}/local/elasticsplunk.json".format(app_path)
-        if os.path.isfile(local_config):
-            config_file = open(local_config)
-            config = json.load(config_file)
-        else:
-            config = {}
-
-        # Load eaddr stored config
-        if self.eaddr in config:
-            config = config[self.eaddr]
-        else:
-            config[KEY_CONFIG_EADDR] = self.eaddr.split(",")
-
-        if KEY_CONFIG_TIMESTAMP not in config:
-            config[KEY_CONFIG_TIMESTAMP] = self.tsfield
-            # raise Exception("Required tsfield parameter not specified")
-
-        # Handle SSL connections
-        if self.use_ssl != None:
-            config[KEY_CONFIG_USE_SSL] = True if self.use_ssl == "true" else False
-        elif KEY_CONFIG_USE_SSL not in config:
-            config[KEY_CONFIG_USE_SSL] = False
-
-        if not config[KEY_CONFIG_USE_SSL]:
-            config[KEY_CONFIG_VERIFY_CERTS] = False
-        elif self.verify_certs != None:
-            config[KEY_CONFIG_VERIFY_CERTS] = True if self.verify_certs == "true" else False
-        elif KEY_CONFIG_VERIFY_CERTS not in config:
-            config[KEY_CONFIG_VERIFY_CERTS] = False
-
-        # Fields to correlate
-        if self.correlate_fields:
-            config[KEY_CONFIG_CORRELATE_FIELDS] = self.correlate_fields.split(",")
-        else:
-            config[KEY_CONFIG_CORRELATE_FIELDS] = None
-        
-        # Fields to fetch
-        if self.fields:
-            config[KEY_CONFIG_FIELDS] = self.fields.split(",")
-            if not config[KEY_CONFIG_TIMESTAMP] in config[KEY_CONFIG_FIELDS]:
-                config[KEY_CONFIG_FIELDS].append(config[KEY_CONFIG_TIMESTAMP])
-        else:
-            config[KEY_CONFIG_FIELDS] = None
-
-        # Fields to exclude
-        if self.exclude_fields:
-            config[KEY_CONFIG_EXCLUDE_FIELDS] = self.exclude_fields.split(",")
-        else:
-            config[KEY_CONFIG_EXCLUDE_FIELDS] = None
-
-        # source type
-        config[KEY_CONFIG_SOURCE_TYPE] = self.stype.split(",") if self.stype else None
-
-        if self.latest:
-            config[KEY_CONFIG_LATEST] = self.parse_dates(self.latest)
-        elif hasattr(self.search_results_info, KEY_SPLUNK_LATEST):
-            config[KEY_CONFIG_LATEST] = int(self.search_results_info.endTime)
-        else:
-            config[KEY_CONFIG_LATEST] = self.parse_dates(DEFAULT_LATEST)
-
-        if self.earliest:
-            config[KEY_CONFIG_EARLIEST] = config[KEY_CONFIG_LATEST] - self.parse_dates(self.earliest)
-        elif hasattr(self.search_results_info, KEY_SPLUNK_EARLIEST):
-             config[KEY_CONFIG_EARLIEST] = int(self.search_results_info.startTime)
-        else:
-            config[KEY_CONFIG_EARLIEST] = config[KEY_CONFIG_LATEST] - self.parse_dates(DEFAULT_EARLIEST)
-
-        config[KEY_CONFIG_SCAN] = True self.scan in [True, "true", "True", 1, "y"] else False
-        config[KEY_CONFIG_INDEX] = self.index
-        config[KEY_CONFIG_INCLUDE_ES] = self.include_es
-        config[KEY_CONFIG_INCLUDE_RAW] = self.include_raw
-        config[KEY_CONFIG_LIMIT] = self.limit
-        config[KEY_CONFIG_QUERY] = self.query
-        config[KEY_CONFIG_NO_TIMESTAMP] = True if self.no_timestamp in [True, "true", "True", 1, "y"] else False
-        config[KEY_CONFIG_CONVERT_TIMESTAMP] = True self.convert_timestamp in [True, "true", "True", 1, "y"] else False
-        config[KEY_CONFIG_RETURN_MV] = True if self.return_mv in [True, "true", "True", 1, "y"] else False
-        config[KEY_CONFIG_MATCH_ANY] = True self.match_any in [True, "true", "True", 1, "y"]: else False
-
-        return config
-
-    def _search(self, esclient, config, record):
-        """Search Correlate Splunk events from a Elasticsearch search"""
-
-        # Search body
-        # query-string-syntax
-        # www.elastic.co/guide/en/elasticsearch/reference/current/query-dsl-query-string-query.html
-        if config[KEY_CONFIG_NO_TIMESTAMP]:
-            body = {
-                "query": {
-                    "bool": {
-                            "must": [
-                                {"query_string" : {
-                                    "query" : config[KEY_CONFIG_QUERY],
-                                }}
-                        ]
-                    }
-                }
-            }
-        else:
-            body = {
-                "sort":[{config[KEY_CONFIG_TIMESTAMP]:{"order": "asc"}}],
-                "query": {
-                    "bool": {
-                        "must": [
-                            {"range": {
-                                config[KEY_CONFIG_TIMESTAMP]: {
-                                    "gte": config[KEY_CONFIG_EARLIEST],
-                                    "lte": config[KEY_CONFIG_LATEST],
-                                    "format": "epoch_second",
-                                }
-                            }},
-                            {"query_string" : {
-                                "query" : config[KEY_CONFIG_QUERY],
-                            }}
-                        ]
-                    }
-                }
-            }
-
-    	# Populate body with correlation fields
-        if config[KEY_CONFIG_CORRELATE_FIELDS]:
-            if config[KEY_CONFIG_MATCH_ANY]:
-                dismax = {   "dis_max" : {"queries": []}}
-                #body["query"]["bool"]["must"].append({"dis_max" : {"queries": []}})
-                for field in config[KEY_CONFIG_CORRELATE_FIELDS]:
-                    dismax["dis_max"]["queries"].append({"match" : {field: record[field]}})
-                body["query"]["bool"]["must"].append(dismax)
-            else:
-                for field in config[KEY_CONFIG_CORRELATE_FIELDS]:
-                    body["query"]["bool"]["must"].append({"match" : {field: record[field]}})
-
-        # Execute search
-        if config[KEY_CONFIG_SCAN]:
-            res = helpers.scan(esclient,
-                               size=config[KEY_CONFIG_LIMIT],
-                               index=config[KEY_CONFIG_INDEX],
-                               _source_include=config[KEY_CONFIG_FIELDS],
-                               _source_exclude=config[KEY_CONFIG_EXCLUDE_FIELDS],
-                               doc_type=config[KEY_CONFIG_SOURCE_TYPE],
-                               query=body)
-            for row in self._generate_row(config, res, record):
-                yield row
-        else:
-            res = esclient.search(index=config[KEY_CONFIG_INDEX],
-                                  size=config[KEY_CONFIG_LIMIT],
-                                  _source_include=config[KEY_CONFIG_FIELDS],
-                                  _source_exclude=config[KEY_CONFIG_EXCLUDE_FIELDS],
-                                  doc_type=config[KEY_CONFIG_SOURCE_TYPE],
-                                  body=body)
-            for row in self._generate_row(config, res['hits']['hits'], record):
-                yield row
-
-    def _generate_row(self,config, hits, record):
-        """Generate row(s) combining row piped from splunk and hit from Elasticsearch"""
-        for field in record:
-            if field in config[KEY_CONFIG_CORRELATE_FIELDS]:
-                record[field] = None
-        if config[KEY_CONFIG_RETURN_MV]:
-            for hit in hits:
-                parsed = self._parse_hit(config, hit)
-                for a in parsed:
-                    if not a in record:
-                        record[a] = parsed[a]
-                    elif isinstance(record[a], list):
-                        record[a].append(parsed[a])
-                    else:
-                        tmp = record[a]
-                        record[a]=[]
-                        record[a].append(tmp)
-                        record[a].append(parsed[a])
-            yield record
-        else:
-            for hit in hits:
-                parsed = self._parse_hit(config, hit)
-                record.update(parsed)
-                yield record
-
-    def _parse_hit(self, config, hit):
-        """Parse a Elasticsearch Hit"""
-
-        event = {}
-        if config[KEY_CONFIG_NO_TIMESTAMP]:
-            event[KEY_SPLUNK_TIMESTAMP] = time.time()
-        elif config[KEY_CONFIG_CONVERT_TIMESTAMP]:
-            event[KEY_SPLUNK_TIMESTAMP] = self.to_epoch(hit[KEY_ELASTIC_SOURCE][config[KEY_CONFIG_TIMESTAMP]])
-        else:
-            event[KEY_SPLUNK_TIMESTAMP] = hit[KEY_ELASTIC_SOURCE][config[KEY_CONFIG_TIMESTAMP]]
-        for key in hit[KEY_ELASTIC_SOURCE]:
-            if key != config[KEY_CONFIG_TIMESTAMP]:
-                if isinstance(hit[KEY_ELASTIC_SOURCE][key], dict):
-                    event.update(_flattern(key, hit[KEY_ELASTIC_SOURCE][key]))
-                else:
-                    event[key] = hit[KEY_ELASTIC_SOURCE][key]
-
-        if config[KEY_CONFIG_INCLUDE_ES]:
-            for key in KEYS_ELASTIC:
-                event["es{0}".format(key)] = hit[key]
-
-        if config[KEY_CONFIG_INCLUDE_RAW]:
-            event[KEY_SPLUNK_RAW] = json.dumps(hit)
-
-        return event
-    
     def stream(self, records):
+        try:
+            yield from self._correlate(records)
+        except ClientError as error:
+            self.logger.error("%s", error)
+            self.write_error("{}", str(error))  # the message itself may hold braces
+            sys.exit(1)
 
-        # Get config
-        config = self._get_search_config()
+    def _setup(self):
+        """The settings, the request body without the correlation, and the cache; the client comes with the first
+        search. Splunk sends the records in chunks, and stream() runs once for each."""
+        cluster = elasticsplunk_config.cluster(self.eaddr)
+        info = self.metadata.searchinfo
+        tsfield = self.tsfield or cluster.tsfield
+        timed = not self.no_timestamp
+        includes = list(self.fields) if self.fields else None
+        if includes and timed and tsfield not in includes:
+            includes.append(tsfield)
+        base = search_body(self.query, tsfield if timed else None, getattr(info, "earliest_time", 0),
+                           getattr(info, "latest_time", 0), includes, self.exclude_fields)
+        return {"pairs": correlation_fields(self.correlate_fields), "cluster": cluster, "info": info,
+                "tsfield": tsfield, "timed": timed, "base": base, "client": None, "cache": collections.OrderedDict()}
 
-        # Create Elasticsearch client
-        esclient = Elasticsearch(
-            config[KEY_CONFIG_EADDR],
-            verify_certs=config[KEY_CONFIG_VERIFY_CERTS],
-            use_ssl=config[KEY_CONFIG_USE_SSL])
+    def _search(self, run, clauses):
+        if run["client"] is None:
+            service = elasticsplunk_config.splunk_service(run["info"]) if run["cluster"].login else None
+            run["client"] = elasticsplunk_config.make_client(run["cluster"], service)
+        body = copy.deepcopy(run["base"])
+        body["query"]["bool"]["filter"].extend(clauses)
+        hits = run["client"].search_page(self.index, body, sort_field=run["tsfield"] if run["timed"] else None,
+                                         order="desc", size=self.limit)
+        return [self._hit_fields(hit, run["tsfield"], run["timed"]) for hit in hits]
 
+    def _correlate(self, records):
+        if self._run is None:
+            self._run = self._setup()
+        run, cache = self._run, self._run["cache"]
         for record in records:
-                for item in self._search(esclient, config, record):
-                    yield item
+            clauses, key = correlation_clauses(run["pairs"], record, self.match_any)
+            if clauses is None:
+                yield self._register(dict(record))
+                continue
+            if key in cache:
+                cache.move_to_end(key)
+            else:
+                cache[key] = self._search(run, clauses)
+                if len(cache) > CACHE_SIZE:
+                    cache.popitem(last=False)
+            hits_fields = cache[key]
+            if not hits_fields:
+                yield self._register(dict(record))
+            elif self.return_mv:
+                yield self._register({**record, **merge(hits_fields)})
+            else:
+                for fields in hits_fields:
+                    yield self._register({**record, **fields})
 
-def _flattern(key, data):
-    result = {}
-    for inkey in data:
-        if isinstance(data[inkey], dict):
-            for inkey2, value in _flattern(inkey, data[inkey]).items():
-                result[key+"."+inkey2] = value
-        else:
-            result[key+"."+inkey] = data[inkey]
-    return result
-            
-if __name__ == "__main__":
-    dispatch(ElasticSplunkCorrelate, sys.argv, sys.stdin, sys.stdout, __name__)
+    def _hit_fields(self, hit, tsfield, timed):
+        source = hit.get("_source")
+        if not isinstance(source, dict):
+            source = {}
+        fields = {PREFIX + name: value for name, value in flatten(source).items()}
+        if timed and self.convert_timestamp:
+            moment = epoch(source_value(source, tsfield))
+            if moment is not None:
+                fields[PREFIX + "_time"] = moment
+        if self.include_es:
+            fields[PREFIX + "_index"] = hit.get("_index")
+            fields[PREFIX + "_id"] = hit.get("_id")
+        if self.include_raw:
+            fields[PREFIX + "_raw"] = json.dumps(source, ensure_ascii=False)
+        return fields
+
+
+dispatch(ElasticSplunkCorrelate, sys.argv, sys.stdin, sys.stdout, __name__)

@@ -370,6 +370,44 @@ class MetadataTest(unittest.TestCase):
         self.assertEqual(pool.calls, [])
 
 
+class SearchPageTest(unittest.TestCase):
+    """search_page: one search, without a point in time, on the index's own path."""
+
+    def test_request(self):
+        hits = [hit(1, "2026-12-01T10:00:00Z")]
+        c, pool = make_client(ok(page(None, hits)))
+        body = {"query": {"match_all": {}}}
+        self.assertEqual(c.search_page("lögs-*", body, sort_field="@timestamp", order="desc", size=25), hits)
+        self.assertEqual(pool.urls(), [("POST", "https://node1:9200/l%C3%B6gs-*/_search")])
+        self.assertEqual(pool.calls[0]["body"], {
+            "query": {"match_all": {}}, "size": 25, "track_total_hits": False,
+            "sort": [{"@timestamp": {"order": "desc", "unmapped_type": "date"}}]})
+        self.assertEqual(body, {"query": {"match_all": {}}})  # the caller's body isn't changed
+
+    def test_without_a_sort_field(self):
+        c, pool = make_client(ok(page(None, [])))
+        self.assertEqual(c.search_page("logs"), [])
+        self.assertEqual(pool.calls[0]["body"], {"size": 10, "track_total_hits": False})
+
+    def test_partial_results(self):
+        shards = {"total": 2, "successful": 1, "skipped": 0, "failed": 1, "failures": [
+            {"shard": 0, "index": "logs", "reason": {"type": "query_shard_exception", "reason": "made-up reason"}}]}
+        c, _ = make_client(ok(page(None, [hit(1, "t")], shards)))
+        with self.assertRaisesRegex(client.ServerError, "1 shards failed"):
+            c.search_page("logs")
+        c, _ = make_client(ok(page(None, [], timed_out=True)))
+        with self.assertRaisesRegex(client.ServerError, "timed out"):
+            c.search_page("logs")
+
+    def test_arguments_checked_before_any_request(self):
+        c, pool = make_client()
+        for call in (lambda: c.search_page("logs", order="newest"), lambda: c.search_page("logs", size=-1),
+                     lambda: c.search_page("..")):
+            with self.assertRaises((ValueError, client.ConfigError)):
+                call()
+        self.assertEqual(pool.calls, [])
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     """Answers from the server's script: path -> (status, body, headers); records each request."""
 

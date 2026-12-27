@@ -233,6 +233,25 @@ class Client:
             sort.insert(0, {sort_field: {"order": order, "unmapped_type": "date"}})
         return self._pages(index, body, sort, page_size, limit, keep_alive)
 
+    def search_page(self, index, body=None, *, sort_field=None, order="asc", size=10):
+        """The first size hits of a single search on an index or pattern, without a point in time.
+
+        For searches whose hits fit in one page: size can't pass index.max_result_window, 10,000 by default. body as
+        for search; size and track_total_hits are set here, and sort when sort_field is given (an unmapped field sorts
+        as an empty date). Shard failures and timeouts raise ServerError.
+        """
+        if order not in ("asc", "desc"):
+            raise ValueError("order is asc or desc")
+        if size < 0:
+            raise ValueError("size must not be negative")
+        request = dict(body or {})
+        request.update(size=size, track_total_hits=False)
+        if sort_field:
+            request["sort"] = [{sort_field: {"order": order, "unmapped_type": "date"}}]
+        response = self.request("POST", f"/{_index_path(index)}/_search", body=request)
+        _check_complete(response)
+        return response.body["hits"]["hits"]
+
     def _pages(self, index, body, sort, page_size, limit, keep_alive):
         search_after = None
         returned = 0
