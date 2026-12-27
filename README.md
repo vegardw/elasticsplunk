@@ -6,10 +6,9 @@ A Search command to explore Elasticsearch data within Splunk.
 **State:** being ported to Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python 3.13.
 So far the bundled splunklib and urllib3 are current releases, the commands are registered for Splunk's newer search
 command protocol, `bin/elasticsplunk_client.py` talks to all three servers over urllib3, and
-`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess` is ported, and
-tested against fake servers and on Splunk Enterprise 10.9 against Elasticsearch 9.6 and OpenSearch 3.10.
-`esscorrelate` is ported and tested against fake servers, not yet on Splunk. `essupdate` isn't ported: it doesn't
-compile, and its example below describes the old options.
+`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess` and
+`esscorrelate` are ported, and tested against fake servers and on Splunk Enterprise 10.9 against Elasticsearch 9.6 and
+OpenSearch 3.10. `essupdate` isn't ported: it doesn't compile, and its example below describes the old options.
 
 # Requirements
 - Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
