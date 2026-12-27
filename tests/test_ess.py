@@ -367,6 +367,41 @@ class EssRunTest(unittest.TestCase):
                          [("logs-a", ["all", "logs"], "2", "made-up-a"), ("logs-b", None, "1", "made-up-b")])
         self.assertIn("flat_settings=true", self.requests("GET")[0][1])
 
+    def test_indices_list_refused_for_all_indices(self):
+        # OpenSearch 3.10.1's answer for a user with permissions on only some indices; the user is made up
+        settings = "/_settings/index.creation_date,index.number_of_shards,index.number_of_replicas,index.uuid"
+        refused = (403, {"error": {
+            "root_cause": [{"type": "security_exception", "reason": "no permissions for "
+                            "[indices:monitor/settings/get] and User [name=made-up-reader, backend_roles=[], "
+                            "requestedTenant=null]"}],
+            "type": "security_exception", "reason": "no permissions for [indices:monitor/settings/get] and User "
+            "[name=made-up-reader, backend_roles=[], requestedTenant=null]"}, "status": 403})
+        hint = 'OpenSearch refuses a list of all indices when the user may see only some of them: give index='
+        cases = [
+            ("opensearch, no index", "opensearch", "/*", (), refused, True),
+            ("opensearch, index given", "opensearch", "/logs-*", ("index=logs-*",), refused, False),
+            ("elasticsearch, no index", "elasticsearch", "/*", (), refused, False),
+            ("opensearch, no index, wrong password", "opensearch", "/*", (), (401, "Unauthorized"), False),
+        ]
+        for name, server, prefix, args, answer, hinted in cases:
+            with self.subTest(name):
+                self.configure(server)
+                self.script("GET", prefix + settings, answer)
+                code, _, messages, events = self.run_ess("eaddr=lab", "action=indices-list", *args)
+                self.assertEqual((code, events, len(messages)), (1, [], 1))
+                self.assertIn(f"HTTP {answer[0]}: ", messages[0][1])
+                self.assertEqual(hint in messages[0][1], hinted)
+
+    def test_wrong_server_type(self):
+        self.configure("opensearch")
+        path = "/logs/_search/point_in_time"
+        self.script("POST", path, (400, {"error": f"no handler found for uri [{path}?keep_alive=5m] and method "
+                                                  "[POST]"}))
+        code, _, messages, events = self.run_ess("eaddr=lab", "index=logs")
+        self.assertEqual((code, events, len(messages)), (1, [], 1))
+        self.assertTrue(messages[0][1].endswith("and method [POST]. Is server in elasticsplunk.json right for this "
+                                                "cluster? It says opensearch."), messages[0][1])
+
     def test_cluster_health(self):
         self.script("GET", "/_cluster/health", (200, {"cluster_name": "made-up", "status": "green",
                                                       "timed_out": False, "number_of_nodes": 1}))

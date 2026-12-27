@@ -27,10 +27,12 @@ import time
 from splunklib.searchcommands import Configuration, GeneratingCommand, Option, dispatch, validators
 
 import elasticsplunk_config
-from elasticsplunk_client import ClientError, ConfigError
+from elasticsplunk_client import OPENSEARCH, ClientError, ConfigError, ServerError
 
 ACTIONS = ("search", "indices-list", "cluster-health")
 INDEX_SETTINGS = ("index.creation_date", "index.number_of_shards", "index.number_of_replicas", "index.uuid")
+ALL_INDICES_HINT = ('OpenSearch refuses a list of all indices when the user may see only some of them: give index=, '
+                    'as in index="logs-*"')
 PAGE_SIZE = 1000
 KEEP_ALIVE = "5m"  # between pages, which Splunk may ask for some time apart
 NUMBER = re.compile(r"-?\d+(\.\d+)?\Z")
@@ -242,8 +244,13 @@ class ElasticSplunk(GeneratingCommand):
 
     def _indices(self, client):
         pattern = self.index or "*"
-        settings = client.index_settings(pattern, INDEX_SETTINGS)
-        aliases = client.aliases(pattern)
+        try:
+            settings = client.index_settings(pattern, INDEX_SETTINGS)
+            aliases = client.aliases(pattern)
+        except ServerError as error:
+            if error.status == 403 and not self.index and client.server == OPENSEARCH:
+                raise ServerError(f"{error}. {ALL_INDICES_HINT}", error.status, error.error_type) from error
+            raise
         now = time.time()
         for name in sorted(settings):
             values = (settings[name] if isinstance(settings[name], dict) else {}).get("settings") or {}

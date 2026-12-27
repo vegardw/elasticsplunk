@@ -337,6 +337,54 @@ class SearchTest(unittest.TestCase):
         with self.assertRaisesRegex(client.ServerError, "timed out"):
             list(c.search("logs"))
 
+    def test_wrong_server_type(self):
+        # The servers' answers for the other's point-in-time paths, as Elasticsearch 9.6.0 and OpenSearch 3.10.1 gave
+        # them; the index is made up
+        cases = [
+            (client.ELASTICSEARCH, "/logs/_pit?keep_alive=1m", "POST"),
+            (client.OPENSEARCH, "/logs/_search/point_in_time?keep_alive=1m", "POST"),
+        ]
+        for server, path, method in cases:
+            with self.subTest(server=server):
+                answer = {"error": f"no handler found for uri [{path}] and method [{method}]"}
+                c, pool = make_client((400, answer, {}), server=server)
+                with self.assertRaises(client.ServerError) as caught:
+                    list(c.search("logs"))
+                self.assertEqual(str(caught.exception),
+                                 f"https://node1:9200: HTTP 400: no handler found for uri [{path}] and method "
+                                 f"[{method}]. Is server in elasticsplunk.json right for this cluster? It says "
+                                 f"{server}.")
+                self.assertEqual(caught.exception.status, 400)
+                self.assertEqual(len(pool.calls), 1)
+
+    def test_wrong_server_type_on_close(self):
+        answer = {"error": "no handler found for uri [/_search/point_in_time] and method [DELETE]"}
+        c, _ = make_client((400, answer, {}), server=client.OPENSEARCH)
+        with self.assertRaisesRegex(client.ServerError, r"\. Is server in elasticsplunk.json right for this "
+                                                        r"cluster\? It says opensearch\.$"):
+            c.close_pit("p")
+
+    def test_other_errors_get_no_server_hint(self):
+        # OpenSearch 3.10.1 takes DELETE /_pit for deleting an index named _pit
+        invalid = {"error": {"root_cause": [{"type": "invalid_index_name_exception", "reason": "Invalid index name "
+                                             "[_pit], must not start with '_'."}],
+                             "type": "invalid_index_name_exception",
+                             "reason": "Invalid index name [_pit], must not start with '_'."}, "status": 400}
+        no_handler = {"error": "no handler found for uri [/logs/_search] and method [POST]"}
+        cases = [
+            ("open, 400 parse_exception", client.ELASTICSEARCH,
+             (400, {"error": {"type": "parse_exception", "reason": "made-up"}}, {}), lambda c: c.open_pit("logs")),
+            ("open, 404", client.ELASTICSEARCH, (404, NOT_FOUND, {}), lambda c: c.open_pit("missing")),
+            ("close, 400 invalid index name", client.ELASTICSEARCH, (400, invalid, {}), lambda c: c.close_pit("p")),
+            ("a search without a point in time", client.OPENSEARCH, (400, no_handler, {}),
+             lambda c: c.search_page("logs")),
+        ]
+        for name, server, answer, call in cases:
+            with self.subTest(name), self.assertRaises(client.ServerError) as caught:
+                c, _ = make_client(answer, server=server)
+                call(c)
+            self.assertNotIn("Is server", str(caught.exception))
+
     def test_arguments_checked_before_any_request(self):
         c, pool = make_client()
         for settings in ({"order": "newest"}, {"page_size": 0}, {"limit": -1}):

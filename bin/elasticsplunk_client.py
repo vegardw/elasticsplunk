@@ -7,7 +7,8 @@ One small client for all three servers, through their REST APIs:
 - login with a username and password (Basic), or an Elasticsearch API key (``ApiKey``), sent only over https;
 - JSON in and out; errors become ClientError, whose message is meant for Splunk's search page;
 - the caller names the server type, Elasticsearch or OpenSearch (wazuh-indexer is OpenSearch), so the client needs
-  no monitoring permission to find out;
+  no monitoring permission to find out; when the server lacks that type's point-in-time paths, the error asks
+  whether the type is right;
 - results paged with a point in time and ``search_after``, sorted by a field and ``_shard_doc``.
 
 Limits: OpenSearch takes ``_shard_doc`` from 3.3.0. Redirects aren't followed.
@@ -26,6 +27,8 @@ OPENSEARCH = "opensearch"
 # Statuses that mean another host of the cluster may do better.
 FAILOVER_STATUSES = {502, 503, 504}
 MAX_REASON = 500
+# How both servers answer, with HTTP 400, a path they don't have.
+NO_HANDLER = "no handler found for uri"
 
 log = logging.getLogger("ElasticSplunk.client")
 
@@ -201,18 +204,30 @@ class Client:
         """The cluster's health (OpenSearch: cluster:monitor/health)."""
         return self.request("GET", "/_cluster/health").body
 
+    def _typed_request(self, method, path, **kwargs):
+        """A request on a path that only this server type has. If the server has no such path, the error asks
+        whether the server type is right."""
+        try:
+            return self.request(method, path, **kwargs)
+        except ServerError as error:
+            if error.status == 400 and NO_HANDLER in str(error):
+                raise ServerError(f"{error}. Is server in elasticsplunk.json right for this cluster? It says "
+                                  f"{self.server}.", error.status, error.error_type) from error
+            raise
+
     def open_pit(self, index, keep_alive="1m"):
         """Open a point in time on an index or pattern; returns its ID."""
         params = {"keep_alive": keep_alive}
         if self.server == ELASTICSEARCH:
-            return self.request("POST", f"/{_index_path(index)}/_pit", params=params).body["id"]
-        return self.request("POST", f"/{_index_path(index)}/_search/point_in_time", params=params).body["pit_id"]
+            return self._typed_request("POST", f"/{_index_path(index)}/_pit", params=params).body["id"]
+        return self._typed_request("POST", f"/{_index_path(index)}/_search/point_in_time",
+                                   params=params).body["pit_id"]
 
     def close_pit(self, pit_id):
         if self.server == ELASTICSEARCH:
-            self.request("DELETE", "/_pit", body={"id": pit_id})
+            self._typed_request("DELETE", "/_pit", body={"id": pit_id})
         else:
-            self.request("DELETE", "/_search/point_in_time", body={"pit_id": [pit_id]})
+            self._typed_request("DELETE", "/_search/point_in_time", body={"pit_id": [pit_id]})
 
     def search(self, index, body=None, *, sort_field=None, order="asc", page_size=1000, limit=None,
                keep_alive="1m"):

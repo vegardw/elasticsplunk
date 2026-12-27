@@ -29,7 +29,9 @@ name other hosts or turn certificate checks off.
 | `username` | the user for `login` `password` | |
 | `tsfield` | the timestamp field | `@timestamp` |
 
-A cluster's name has up to 64 letters, digits, `_`, `.` and `-`, and starts with a letter or digit.
+A cluster's name has up to 64 letters, digits, `_`, `.` and `-`, and starts with a letter or digit. A wrong
+`server` makes `ess`'s searches fail, as their paths differ between the servers, with a message that asks whether
+`server` is right.
 
 The password or API key never goes into the file: it goes into Splunk's secret storage, in this app, with realm
 `elasticsplunk` and the cluster's name as its name. For an Elasticsearch API key, store the `encoded` value from the
@@ -90,8 +92,8 @@ The user in the configuration needs these permissions on the cluster:
 | `cluster-health` | cluster privilege `monitor` | `cluster:monitor/health` |
 
 On OpenSearch, a user with these permissions on only some indices needs `index=` with `indices-list`. Without it,
-`ess` asks about all indices, and OpenSearch refuses the whole request. Elasticsearch lists only the indices the user
-may see.
+`ess` asks about all indices, OpenSearch refuses the whole request, and the message says to give `index=`.
+Elasticsearch lists only the indices the user may see.
 
 # The esscorrelate command
 `esscorrelate` adds to each record the documents whose fields match the record's, like `lookup` with a cluster set up
