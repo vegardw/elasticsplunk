@@ -325,6 +325,11 @@ class SecretTest(unittest.TestCase):
         self.httpd.script[SECRET_PATH] = (200, feed(credential(SECRET), credential(SECRET, app="made-up-app")))
         self.assertRefused("more than one secret")
 
+    def test_another_apps_secret(self):
+        self.httpd.script[SECRET_PATH] = (200, feed(credential(SECRET, app="made-up-app")))
+        self.assertRefused("no secret for cluster lab (realm elasticsplunk, name lab, app elasticsplunk) in Splunk's "
+                           "secret storage, but one from app made-up-app")
+
     def test_capability_missing(self):
         self.httpd.script[SECRET_PATH] = (403, splunk_error("made-up: permission denied"))
         self.assertRefused("needs the capability list_storage_passwords")
@@ -344,7 +349,8 @@ class SecretTest(unittest.TestCase):
 class MakeClientTest(unittest.TestCase):
 
     service = types.SimpleNamespace(
-        storage_passwords={"elasticsplunk:lab:": types.SimpleNamespace(clear_password=SECRET)})
+        storage_passwords={"elasticsplunk:lab:": types.SimpleNamespace(clear_password=SECRET,
+                                                                       access={"app": "elasticsplunk"})})
 
     def make(self, cluster, service=service):
         with unittest.mock.patch.object(config.elasticsplunk_client, "Client") as Client:

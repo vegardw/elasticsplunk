@@ -243,6 +243,17 @@ class UpdateRunTest(unittest.TestCase):
         self.assertTrue(messages[0][1].startswith("1 records updated before this error. http://127.0.0.1:"), messages)
         self.assertIn("HTTP 404: document_missing_exception: [id-2]: document missing", messages[0][1])
 
+    def test_no_answer_ends_the_search_with_the_count(self):
+        self.script("id-1", updated("id-1"))
+        self.script("id-2", (None, None))  # the connection closes without an answer
+        rows = [{"es_index": INDEX, "es_id": f"id-{n}", "state": "closed"} for n in (1, 2, 3)]
+        code, _, messages, _ = self.run_update(["eaddr=lab-writer", "fields=state"], rows)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(self.updates()), 2)
+        self.assertEqual(len(messages), 1)
+        self.assertTrue(messages[0][1].startswith("1 records updated before this error. no host answered: "
+                                                  "http://127.0.0.1:"), messages)
+
     def test_records_without_a_document(self):
         cases = [
             ({"es_id": "id-1", "state": "closed"}, "a record has no index in es_index, and index isn't given"),

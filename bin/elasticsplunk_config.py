@@ -181,7 +181,10 @@ def read_secret(service, cluster):
         raise ConfigError(f"reading the {what} needs a connection to splunkd")
     try:
         # The entity's name is realm:name:, as splunklib's StoragePasswords.delete() builds it.
-        secret = service.storage_passwords[f"{REALM}:{cluster.name}:"].clear_password
+        entity = service.storage_passwords[f"{REALM}:{cluster.name}:"]
+        # Splunk may also give a secret that another app shares with all apps: refused below.
+        app = (entity.access or {}).get("app")
+        secret = entity.clear_password
     except KeyError:
         raise ConfigError(f"no {what} in Splunk's secret storage (README.md, Configuration)") from None
     except splunklib.client.AmbiguousReferenceException:
@@ -192,6 +195,9 @@ def read_secret(service, cluster):
         raise ConfigError(f"can't read the {what}: Splunk answered HTTP {e.status}") from None
     except (OSError, http.client.HTTPException) as e:
         raise ConfigError(f"can't reach splunkd to read the {what}: {e or type(e).__name__}") from None
+    if app != APP:
+        raise ConfigError(f"no {what} in Splunk's secret storage, but one from app {str(app)[:80]} "
+                          "(README.md, Configuration)")
     if isinstance(secret, str):
         secret = secret.rstrip("\r\n")
     if not isinstance(secret, str) or not secret:

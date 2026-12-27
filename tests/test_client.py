@@ -151,6 +151,13 @@ class SettingsTest(unittest.TestCase):
         c.request("GET", "/")
         self.assertEqual(pool.calls[0]["headers"]["Authorization"], "ApiKey bWFkZS11cDprZXk=")
 
+    def test_api_key_a_header_can_carry(self):
+        for key in ("made-up\nkey", "made-up key", "made-up-kéy", "made-up-key\r"):
+            with self.subTest(key=key), self.assertRaises(client.ConfigError) as caught:
+                client.Client(["https://node1:9200"], client.ELASTICSEARCH, pool=FakePool(), api_key=key)
+            self.assertIn("an HTTP header can't carry", str(caught.exception))
+            self.assertNotIn("made-up", str(caught.exception))
+
     def test_no_login(self):
         c, pool = make_client(ok({}))
         c.request("GET", "/")

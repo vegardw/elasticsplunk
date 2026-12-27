@@ -17,7 +17,8 @@ local/elasticsplunk.json (eaddr) whose entry has "allow_update": true.
 - At most max_updates updates per search, 1000 by default: the search stops before the next one.
 
 Errors from the cluster, the config or the secret storage, and a failed update, end the search with their message;
-updates already sent stay written.
+a failed update's message starts with the number of records updated before it. Updates already sent stay written,
+and an update whose answer didn't come may have been written too.
 """
 
 import sys
@@ -145,9 +146,12 @@ class ElasticSplunkUpdate(StreamingCommand):
                 run["client"] = elasticsplunk_config.make_client(run["cluster"], service)
             try:
                 answer = run["client"].update(index, doc_id, doc)
-            except ServerError as error:
-                raise ServerError(f"{run['updated']} records updated before this error. {error}", error.status,
-                                  error.error_type) from error
+            except ClientError as error:
+                # The count first: Splunk shows only a message's first 256 characters.
+                message = f"{run['updated']} records updated before this error. {error}"
+                if isinstance(error, ServerError):
+                    raise ServerError(message, error.status, error.error_type) from error
+                raise type(error)(message) from error
             run["updated"] += 1
             yield self._register({**record, RESULT: answer.get("result"), VERSION: answer.get("_version")})
 

@@ -138,9 +138,11 @@ in `local/elasticsplunk.json` as the table, in the search's time range.
   as it came, and so does a record without values for the fields it needs: all of them, or one with
   `match_any=true`.
 - A field with several values matches on any of them. Values match as the index's `match` query reads them: a
-  keyword field must equal the value, a text field matches on its words.
+  keyword field must equal the value, a text field matches on its words. A value the field's type can't take, such
+  as `-` in an `ip` field, matches nothing.
 - One search per record, with no point in time: hits beyond the index's result window, 10,000 by default, aren't
-  returned. Records with the same values are searched once; the last 1,000 sets of values are kept.
+  returned. Records with the same values are searched once: the hits of the last 1,000 sets of values are kept,
+  up to 20,000 hits in all.
 - `esscorrelate` runs on the search head, where the configuration and the secrets are.
 - Lists need quotes, and words without a name stop the command, as with `ess`.
 - An error ends the search, as with `ess`: Splunk shows the message's first 256 characters, the app's log all of it.
@@ -171,9 +173,10 @@ the same cluster with a user who may write.
 - Values go as text, as Splunk holds them: the index's mapping decides what they become.
 - Each record comes out unchanged, with `es_result` (the server's `updated`, or `noop` when nothing changed) and
   `es_version` added.
-- A failed update, such as a missing document or a refusal, ends the search with the server's message and the
-  number of records updated before it. Updates already sent stay written. As with `ess`, Splunk shows the message's
-  first 256 characters, the app's log all of it.
+- A failed update, such as a missing document, a refusal or a cluster that doesn't answer, ends the search with
+  the number of records updated before it, then the error. Updates already sent stay written, and an update whose
+  answer didn't come may have been written too. As with `ess`, Splunk shows the message's first 256 characters, the
+  app's log all of it.
 - At most `max_updates` updates per search: the search stops before the next one. Raise it for a larger job.
 - `essupdate` runs on the search head, where the configuration and the secrets are, and not on Splunk's previews.
 - Only `admin` may run it (`metadata/default.meta`). To let another role run it, an admin adds to the app's

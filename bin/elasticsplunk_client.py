@@ -123,6 +123,10 @@ class Client:
             if any(host.startswith("http://") for host in self._hosts):
                 raise ConfigError("a login is sent only over https")
             if api_key:
+                # http.client's error for such a header value would show the key.
+                if not all("!" <= c <= "~" for c in api_key):
+                    raise ConfigError("the API key holds a space, a line break or another character that an HTTP "
+                                      "header can't carry")
                 self._headers["Authorization"] = f"ApiKey {api_key}"
             else:
                 credentials = f"{username}:{password or ''}".encode("utf-8")
@@ -234,8 +238,10 @@ class Client:
         """A partial update of one document: doc's fields are merged into it, objects field by field.
 
         index is one index, not a pattern, list or remote cluster; doc_id is quoted whole. Returns the server's
-        answer, whose result is updated or noop. Needs Elasticsearch's index privilege index or write, OpenSearch's
-        indices:data/write/update (action groups index and write). A missing document is a ServerError (404).
+        answer, whose result is updated or noop. Needs Elasticsearch's index privilege index or write; OpenSearch's
+        indices:data/write/update (action groups index and write) and, as it writes an update that changes the
+        document as a bulk request of one, the cluster permission indices:data/write/bulk. A missing document is a
+        ServerError (404).
         """
         if not isinstance(index, str) or any(c in index for c in "*,:"):
             raise ConfigError(f"an update goes to one index, not {index!r}")

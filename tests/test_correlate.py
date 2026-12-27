@@ -3,6 +3,7 @@ protocol, with records in the execute chunks, against the fake cluster of test_e
 the addresses are from the documentation ranges (RFC 5737).
 """
 
+import collections
 import configparser
 import csv
 import http.server
@@ -26,6 +27,10 @@ from elasticsplunk_client import ConfigError  # noqa: E402
 INDEX = "logs-made-up"
 
 
+def match(field, value):
+    return {"match": {field: {"query": value, "lenient": True}}}
+
+
 class CorrelationFieldsTest(unittest.TestCase):
 
     def test_names_and_mappings(self):
@@ -43,7 +48,7 @@ class ClausesTest(unittest.TestCase):
 
     def test_all_fields(self):
         clauses, key = correlate.correlation_clauses(self.pairs, {"src_ip": "192.0.2.1", "user": "alice"}, False)
-        self.assertEqual(clauses, [{"match": {"source.ip": "192.0.2.1"}}, {"match": {"user.name": "alice"}}])
+        self.assertEqual(clauses, [match("source.ip", "192.0.2.1"), match("user.name", "alice")])
         self.assertEqual(key, (("source.ip", ("192.0.2.1",)), ("user.name", ("alice",))))
 
     def test_a_missing_field_means_no_search(self):
@@ -53,19 +58,19 @@ class ClausesTest(unittest.TestCase):
 
     def test_any_field(self):
         clauses, _ = correlate.correlation_clauses(self.pairs, {"src_ip": "192.0.2.1", "user": "alice"}, True)
-        self.assertEqual(clauses, [{"bool": {"should": [{"match": {"source.ip": "192.0.2.1"}},
-                                                        {"match": {"user.name": "alice"}}],
+        self.assertEqual(clauses, [{"bool": {"should": [match("source.ip", "192.0.2.1"),
+                                                        match("user.name", "alice")],
                                              "minimum_should_match": 1}}])
         clauses, key = correlate.correlation_clauses(self.pairs, {"user": "alice"}, True)
-        self.assertEqual(clauses, [{"match": {"user.name": "alice"}}])
+        self.assertEqual(clauses, [match("user.name", "alice")])
         self.assertEqual(key, (("user.name", ("alice",)),))
         self.assertEqual(correlate.correlation_clauses(self.pairs, {"host": "x"}, True), (None, None))
 
     def test_multivalue(self):
         clauses, key = correlate.correlation_clauses([("src_ip", "source.ip")],
                                                      {"src_ip": ["192.0.2.1", "", "198.51.100.7"]}, False)
-        self.assertEqual(clauses, [{"bool": {"should": [{"match": {"source.ip": "192.0.2.1"}},
-                                                        {"match": {"source.ip": "198.51.100.7"}}],
+        self.assertEqual(clauses, [{"bool": {"should": [match("source.ip", "192.0.2.1"),
+                                                        match("source.ip", "198.51.100.7")],
                                              "minimum_should_match": 1}}])
         self.assertEqual(key, (("source.ip", ("192.0.2.1", "198.51.100.7")),))
 
@@ -76,6 +81,30 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(correlate.merge([{"es.a": "1", "es.b": ["x", "y"]}, {"es.a": "2"}, {"es.c": True}]),
                          {"es.a": ["1", "2"], "es.b": ["x", "y"], "es.c": True})
         self.assertEqual(correlate.merge([]), {})
+
+
+class RememberTest(unittest.TestCase):
+    """The cache of hits: bounded by sets of values and by hits in all, the oldest dropped first."""
+
+    def test_sets(self):
+        cache = collections.OrderedDict()
+        for n in range(4):
+            correlate.remember(cache, f"k{n}", [{"n": n}], max_sets=3, max_hits=100)
+        self.assertEqual(list(cache), ["k1", "k2", "k3"])
+
+    def test_hits(self):
+        cache = collections.OrderedDict()
+        correlate.remember(cache, "a", [{}] * 4, max_sets=10, max_hits=10)
+        correlate.remember(cache, "b", [{}] * 5, max_sets=10, max_hits=10)
+        self.assertEqual(list(cache), ["a", "b"])
+        correlate.remember(cache, "c", [{}] * 3, max_sets=10, max_hits=10)
+        self.assertEqual(list(cache), ["b", "c"])
+        # The newest stays even when it alone has more than max_hits.
+        correlate.remember(cache, "d", [{}] * 12, max_sets=10, max_hits=10)
+        self.assertEqual(list(cache), ["d"])
+
+    def test_defaults(self):
+        self.assertGreater(correlate.CACHE_HITS, correlate.MAX_HITS)
 
 
 class SearchBnfTest(unittest.TestCase):
@@ -209,7 +238,7 @@ class CorrelateRunTest(unittest.TestCase):
             {"range": {"@timestamp": {"gte": round(EARLIEST * 1000), "lt": round(LATEST * 1000),
                                       "format": "epoch_millis"}}},
             {"query_string": {"query": "*"}},
-            {"match": {"source.ip": "192.0.2.1"}}])
+            match("source.ip", "192.0.2.1")])
         self.assertEqual(first["sort"], [{"@timestamp": {"order": "desc", "unmapped_type": "date"}}])
         self.assertEqual((first["size"], first["track_total_hits"]), (10000, False))
         self.assertNotIn("pit", first)
@@ -252,7 +281,7 @@ class CorrelateRunTest(unittest.TestCase):
         body = self.searches()[0]
         self.assertEqual(body["query"]["bool"]["filter"][1:], [
             {"query_string": {"query": "event.kind:alert"}},
-            {"bool": {"should": [{"match": {"source.ip": "192.0.2.1"}}, {"match": {"source.ip": "192.0.2.2"}}],
+            {"bool": {"should": [match("source.ip", "192.0.2.1"), match("source.ip", "192.0.2.2")],
                       "minimum_should_match": 1}}])
         self.assertEqual(body["_source"], {"includes": ["source.ip", "user", "@timestamp"]})
         self.assertEqual(out, [{"src_ip": ["192.0.2.1", "192.0.2.2"], "n": "1"}])

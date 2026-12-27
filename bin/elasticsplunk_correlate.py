@@ -33,7 +33,8 @@ from elasticsplunk_client import ClientError, ConfigError
 
 PREFIX = "es."
 MAX_HITS = 10000  # index.max_result_window's default on both servers
-CACHE_SIZE = 1000
+CACHE_SIZE = 1000  # sets of values whose hits are kept
+CACHE_HITS = 20000  # hits kept in all, 60 MiB or so for alerts of 30 fields; the newest search's hits always stay
 
 
 def correlation_fields(names):
@@ -65,11 +66,22 @@ def correlation_clauses(pairs, record, match_any):
         return None, None
     clauses = []
     for field, values in used:
-        matches = [{"match": {field: value}} for value in values]
+        # lenient: a value the field's type can't take, such as "-" in an ip field, matches nothing, not an error
+        matches = [{"match": {field: {"query": value, "lenient": True}}} for value in values]
         clauses.append(matches[0] if len(matches) == 1 else {"bool": {"should": matches, "minimum_should_match": 1}})
     if match_any and len(clauses) > 1:
         clauses = [{"bool": {"should": clauses, "minimum_should_match": 1}}]
     return clauses, tuple(used)
+
+
+def remember(cache, key, hits_fields, max_sets=CACHE_SIZE, max_hits=CACHE_HITS):
+    """Keep a search's hits in the cache, newest last, dropping the oldest while more than max_sets sets of values or
+    more than max_hits hits in all are kept."""
+    cache[key] = hits_fields
+    total = sum(len(hits) for hits in cache.values())
+    while len(cache) > 1 and (len(cache) > max_sets or total > max_hits):
+        _, dropped = cache.popitem(last=False)
+        total -= len(dropped)
 
 
 def merge(hits_fields):
@@ -162,11 +174,10 @@ class ElasticSplunkCorrelate(StreamingCommand):
                 continue
             if key in cache:
                 cache.move_to_end(key)
+                hits_fields = cache[key]
             else:
-                cache[key] = self._search(run, clauses)
-                if len(cache) > CACHE_SIZE:
-                    cache.popitem(last=False)
-            hits_fields = cache[key]
+                hits_fields = self._search(run, clauses)
+                remember(cache, key, hits_fields)
             if not hits_fields:
                 yield self._register(dict(record))
             elif self.return_mv:

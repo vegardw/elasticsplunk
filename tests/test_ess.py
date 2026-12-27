@@ -147,7 +147,8 @@ def page(hits, pit_id="pit-1"):
 
 
 class FakeCluster(http.server.BaseHTTPRequestHandler):
-    """Answers from the server's script: (method, path) -> a list of (status, body); records each request."""
+    """Answers from the server's script: (method, path) -> a list of (status, body); records each request. A status
+    of None closes the connection without an answer."""
 
     def answer(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -157,6 +158,9 @@ class FakeCluster(http.server.BaseHTTPRequestHandler):
         answers = self.server.script.get((self.command, path))
         status, answer = answers.pop(0) if answers else (404, {"error": {"type": "made_up_exception",
                                                                          "reason": f"no answer for {path}"}})
+        if status is None:
+            self.close_connection = True
+            return
         data = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
