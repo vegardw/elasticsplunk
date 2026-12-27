@@ -67,6 +67,18 @@ class CommandsConfTest(unittest.TestCase):
         risky = {name for name in parser.sections() if parser[name].getboolean("is_risky", fallback=False)}
         self.assertEqual(risky, {"essupdate"})
 
+    def test_the_writing_command_skips_previews(self):
+        # A chunked command's default is false already (commands.conf.spec 10.4); essupdate says so itself.
+        parser = configparser.ConfigParser(interpolation=None, default_section="default")
+        parser.read(CONF, encoding="utf-8")
+        self.assertEqual(parser["essupdate"].get("run_in_preview"), "false")
+
+    def test_only_admin_runs_the_writing_command(self):
+        meta = configparser.ConfigParser(interpolation=None, default_section="default")
+        meta.read(ROOT / "metadata" / "default.meta", encoding="utf-8")
+        self.assertEqual(meta["commands/essupdate"]["access"], "read : [ admin ], write : [ admin ]")
+        self.assertEqual(meta["commands"]["access"], "read : [ * ], write : [ admin ]")
+
 
 class ConfProblemsTest(unittest.TestCase):
     """conf_problems on made-up stanzas."""

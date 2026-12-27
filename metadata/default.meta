@@ -2,6 +2,11 @@
 access = read : [ * ], write : [ admin ]
 export = system
 
+# The only command that writes: admin alone may run it (README.md, "The essupdate command")
+[commands/essupdate]
+access = read : [ admin ], write : [ admin ]
+export = system
+
 [searchbnf]
 access = read : [ * ], write : [ admin ]
 export = system

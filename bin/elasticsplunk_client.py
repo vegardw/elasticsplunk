@@ -230,6 +230,20 @@ class Client:
         else:
             self._typed_request("DELETE", "/_search/point_in_time", body={"pit_id": [pit_id]})
 
+    def update(self, index, doc_id, doc):
+        """A partial update of one document: doc's fields are merged into it, objects field by field.
+
+        index is one index, not a pattern, list or remote cluster; doc_id is quoted whole. Returns the server's
+        answer, whose result is updated or noop. Needs Elasticsearch's index privilege index or write, OpenSearch's
+        indices:data/write/update (action groups index and write). A missing document is a ServerError (404).
+        """
+        if not isinstance(index, str) or any(c in index for c in "*,:"):
+            raise ConfigError(f"an update goes to one index, not {index!r}")
+        if not isinstance(doc_id, str) or not doc_id:
+            raise ConfigError("an update needs a document ID")
+        path = f"/{_index_path(index)}/_update/{urllib.parse.quote(doc_id, safe='')}"
+        return self.request("POST", path, body={"doc": doc}).body
+
     def search(self, index, body=None, *, sort_field=None, order="asc", page_size=1000, limit=None,
                keep_alive="1m"):
         """Yield the hits of a search on an index or pattern, page by page, until limit hits or the last one.

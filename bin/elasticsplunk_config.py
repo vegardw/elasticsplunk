@@ -32,7 +32,7 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 
 # A cluster's name is part of its secret's name, realm:name:, and of a REST path: no colons or slashes.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
-SETTINGS = {"server", "hosts", "ca_file", "verify_certs", "login", "username", "tsfield"}
+SETTINGS = {"server", "hosts", "ca_file", "verify_certs", "login", "username", "tsfield", "allow_update"}
 SECRET_SETTINGS = {"password", "api_key", "apikey", "secret", "token"}
 LOGINS = {"password", "api_key"}
 
@@ -49,6 +49,7 @@ class Cluster:
     login: str = None
     username: str = None
     tsfield: str = "@timestamp"
+    allow_update: bool = False  # whether essupdate may write to the cluster
 
 
 def _name_problem(name):
@@ -111,7 +112,11 @@ def _cluster(name, entry, where):
     if not isinstance(tsfield, str) or not tsfield:
         fail("'tsfield' is a field name")
 
-    return Cluster(name, server, tuple(hosts), ca_file, verify_certs, login, username, tsfield)
+    allow_update = entry.get("allow_update", False)
+    if not isinstance(allow_update, bool):
+        fail("'allow_update' is true or false")
+
+    return Cluster(name, server, tuple(hosts), ca_file, verify_certs, login, username, tsfield, allow_update)
 
 
 def load(path=CONFIG_FILE):

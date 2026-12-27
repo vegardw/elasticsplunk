@@ -419,6 +419,49 @@ class MetadataTest(unittest.TestCase):
         self.assertEqual(pool.calls, [])
 
 
+class UpdateTest(unittest.TestCase):
+    """A partial update of one document. The answers follow the update API's documented response."""
+
+    UPDATED = {"_index": "tickets-1", "_id": "id-1", "_version": 2, "result": "updated", "_seq_no": 5,
+               "_primary_term": 1, "_shards": {"total": 2, "successful": 1, "failed": 0}}
+
+    def test_request(self):
+        for server in (client.ELASTICSEARCH, client.OPENSEARCH):
+            with self.subTest(server=server):
+                c, pool = make_client(ok(self.UPDATED), server=server)
+                doc = {"state": "closed", "host": {"owner": "alice"}, "tags": ["a", "b"]}
+                self.assertEqual(c.update("tickets-1", "id-1", doc), self.UPDATED)
+                self.assertEqual(pool.urls(), [("POST", "https://node1:9200/tickets-1/_update/id-1")])
+                self.assertEqual(pool.calls[0]["body"], {"doc": doc})
+
+    def test_index_and_id_quoted(self):
+        c, pool = make_client(ok(self.UPDATED))
+        c.update(".ds-tickets-2026.12.27-000001", "a/b?c=#d e", {"x": "1"})
+        self.assertEqual(pool.urls()[0][1],
+                         "https://node1:9200/.ds-tickets-2026.12.27-000001/_update/a%2Fb%3Fc%3D%23d%20e")
+
+    def test_one_index_and_an_id(self):
+        c, pool = make_client()
+        for index in ("tickets-*", "tickets-1,tickets-2", "remote:tickets-1", "", ".", "..", None):
+            with self.subTest(index=index), self.assertRaises(client.ConfigError):
+                c.update(index, "id-1", {"x": "1"})
+        for doc_id in ("", None, 1):
+            with self.subTest(doc_id=doc_id), self.assertRaises(client.ConfigError):
+                c.update("tickets-1", doc_id, {"x": "1"})
+        self.assertEqual(pool.calls, [])
+
+    def test_missing_document(self):
+        missing = {"error": {"root_cause": [{"type": "document_missing_exception", "reason": "[id-9]: document missing",
+                                             "index": "tickets-1", "shard": "0"}],
+                             "type": "document_missing_exception", "reason": "[id-9]: document missing",
+                             "index": "tickets-1", "shard": "0"}, "status": 404}
+        c, _ = make_client((404, missing, {}))
+        with self.assertRaises(client.ServerError) as caught:
+            c.update("tickets-1", "id-9", {"x": "1"})
+        self.assertEqual((caught.exception.status, caught.exception.error_type), (404, "document_missing_exception"))
+        self.assertIn("[id-9]: document missing", str(caught.exception))
+
+
 class SearchPageTest(unittest.TestCase):
     """search_page: one search, without a point in time, on the index's own path."""
 

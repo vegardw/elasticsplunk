@@ -8,8 +8,8 @@ So far the bundled splunklib and urllib3 are current releases, the commands are 
 command protocol, `bin/elasticsplunk_client.py` talks to all three servers over urllib3, and
 `bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess` and
 `esscorrelate` are ported, and tested against fake servers and on Splunk Enterprise 10.9 against Elasticsearch 9.6 and
-OpenSearch 3.10; `ess` also against Wazuh 5.0's index. `essupdate` isn't ported: it doesn't compile, and its example
-below describes the old options.
+OpenSearch 3.10; `ess` also against Wazuh 5.0's index. `essupdate` is ported, and so far tested against fake servers
+only.
 
 # Requirements
 - Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
@@ -28,6 +28,7 @@ name other hosts or turn certificate checks off.
 | `login` | `password` (with `username`) or `api_key` (Elasticsearch only) | no login |
 | `username` | the user for `login` `password` | |
 | `tsfield` | the timestamp field | `@timestamp` |
+| `allow_update` | `true` lets `essupdate` write to the cluster | `false` |
 
 A cluster's name has up to 64 letters, digits, `_`, `.` and `-`, and starts with a letter or digit. A wrong
 `server` makes `ess`'s searches fail, as their paths differ between the servers, with a message that asks whether
@@ -132,6 +133,53 @@ in `local/elasticsplunk.json` as the table, in the search's time range.
 The user in the configuration needs the index privilege `read` (Elasticsearch) or the action group `read`
 (OpenSearch) on `index`.
 
+# The essupdate command
+`essupdate` writes fields of each record into the document that the record names, as a partial update. It writes
+only to a cluster whose entry in `local/elasticsplunk.json` has `"allow_update": true`, typically a second entry for
+the same cluster with a user who may write.
+
+| Option | Value | Default |
+| --- | --- | --- |
+| `eaddr` | the cluster's name; its entry allows updates | required |
+| `fields` | the record's fields to write, separated by commas, in quotes | required |
+| `index` | the index of every document, whatever the records hold | each record's `index_field` |
+| `index_field` | the record's field with its document's index | `es_index` |
+| `id_field` | the record's field with its document's ID | `es_id` |
+| `max_updates` | the most updates in one search | 1000 |
+
+- The documents come from `ess include_es=true`, whose `es_index` and `es_id` name each event's document. `index`
+  is one index, not a pattern.
+- Only the fields in `fields` are written; the rest of the document stays as it is. A dotted name is written as
+  objects: `host.owner` as `{"host": {"owner": …}}`. A field a record lacks, or has empty, is left out, and a record
+  with none of them passes on without an update. A field with several values is written as a list.
+- Values go as text, as Splunk holds them: the index's mapping decides what they become.
+- Each record comes out unchanged, with `es_result` (the server's `updated`, or `noop` when nothing changed) and
+  `es_version` added.
+- A failed update, such as a missing document or a refusal, ends the search with the server's message and the
+  number of records updated before it. Updates already sent stay written.
+- At most `max_updates` updates per search: the search stops before the next one. Raise it for a larger job.
+- `essupdate` runs on the search head, where the configuration and the secrets are, and not on Splunk's previews.
+- Only `admin` may run it (`metadata/default.meta`). To let another role run it, an admin adds to the app's
+  `metadata/local.meta`:
+
+  ```
+  [commands/essupdate]
+  access = read : [ admin, editors ], write : [ admin ]
+  export = system
+  ```
+
+- It is registered with `is_risky = true`: Splunk Web warns when a link or URL opens a search that uses it. Searches
+  typed in by hand get no warning.
+- The old options `stype`, `stype_field`, `tsfield`, `exclude_fields`, `include_es`, `include_raw`,
+  `convert_timestamp`, `force_refresh`, `use_ssl` and `verify_certs` are gone: the record passes on instead of the
+  document, indices have had no mapping types since Elasticsearch 7, and hosts and TLS settings come from the
+  configuration.
+
+The user in the configuration needs, on the documents' indices, the index privilege `index` or `write`
+(Elasticsearch) or the action group `index` or `write` (OpenSearch). With Elasticsearch's `index`, a field the index
+doesn't have yet also needs `auto_configure`, Elasticsearch's docs say; `write` allows that, and deleting documents
+too.
+
 # Included libraries
 - splunklib from splunk-sdk-python 3.0.2, and urllib3 2.8.1. Each comes with its `.dist-info` folder from the
   release's wheel: splunklib reads its own version from it for every request to Splunk.
@@ -178,13 +226,11 @@ on 127.0.0.1, and check that the search's session key appears in no output or lo
 <splunk search> | esscorrelate eaddr=lab index=logs-* correlate_fields="src_ip=source.ip,dest_ip=destination.ip" match_any=true return_mv=true fields=user.name
 ```
 
-### Update Elasticsearch document
+## Update
 ```
-|ess eaddr="https://node:9200" index=indexname tsfield="@timestamp" query="field:value" include_es=true | eval newfield="foo" | essupdate
+| ess eaddr=lab index=tickets-* query="state:open" include_es=true | eval state="closed" | essupdate eaddr=lab-writer fields=state
+| ess eaddr=lab index=tickets-* include_es=true limit=5000 | eval owner="alice", state="assigned" | essupdate eaddr=lab-writer fields="owner,state" max_updates=5000
 ```
-
-`essupdate` changes documents, so it is registered with `is_risky = true`: Splunk Web warns when a link or URL opens
-a search that uses it. Searches typed in by hand get no warning.
 
 Written by Bruno Moura <brunotm@gmail.com>  
 Changes and additional commands by Vegard Wærp <vegardw@gmail.com>

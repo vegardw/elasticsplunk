@@ -79,6 +79,10 @@ class LoadTest(ConfigFiles):
     def test_api_key(self):
         self.assertEqual(config.load(self.write({"lab": entry(login="api_key")}))["lab"].login, "api_key")
 
+    def test_allow_update(self):
+        clusters = config.load(self.write({"lab": entry(), "lab-writer": entry(allow_update=True)}))
+        self.assertEqual((clusters["lab"].allow_update, clusters["lab-writer"].allow_update), (False, True))
+
     def test_no_clusters(self):
         self.assertEqual(config.load(self.write({})), {})
 
@@ -142,6 +146,8 @@ class LoadTest(ConfigFiles):
              "a login goes only over https"),
             ({"tsfield": ""}, "'tsfield'"),
             ({"tsfield": ["@timestamp"]}, "'tsfield'"),
+            ({"allow_update": "true"}, "'allow_update' is true or false"),
+            ({"allow_update": 1}, "'allow_update' is true or false"),
         ]
         for changes, fragment in cases:
             with self.subTest(changes=changes):
