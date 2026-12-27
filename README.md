@@ -127,6 +127,7 @@ in `local/elasticsplunk.json` as the table, in the search's time range.
   returned. Records with the same values are searched once; the last 1,000 sets of values are kept.
 - `esscorrelate` runs on the search head, where the configuration and the secrets are.
 - Lists need quotes, and words without a name stop the command, as with `ess`.
+- An error ends the search, as with `ess`: Splunk shows the message's first 256 characters, the app's log all of it.
 - The old options `earliest`, `latest`, `stype`, `scan`, `use_ssl` and `verify_certs` are gone, as from `ess`.
 
 The user in the configuration needs the index privilege `read` (Elasticsearch) or the action group `read`
@@ -155,7 +156,8 @@ the same cluster with a user who may write.
 - Each record comes out unchanged, with `es_result` (the server's `updated`, or `noop` when nothing changed) and
   `es_version` added.
 - A failed update, such as a missing document or a refusal, ends the search with the server's message and the
-  number of records updated before it. Updates already sent stay written.
+  number of records updated before it. Updates already sent stay written. As with `ess`, Splunk shows the message's
+  first 256 characters, the app's log all of it.
 - At most `max_updates` updates per search: the search stops before the next one. Raise it for a larger job.
 - `essupdate` runs on the search head, where the configuration and the secrets are, and not on Splunk's previews.
 - Only `admin` may run it (`metadata/default.meta`). To let another role run it, an admin adds to the app's

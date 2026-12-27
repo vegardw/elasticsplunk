@@ -214,6 +214,10 @@ class UpdateRunTest(unittest.TestCase):
             ("ERROR", "cluster lab doesn't allow updates: its entry in elasticsplunk.json needs "
                       '"allow_update": true')])
         self.assertEqual(self.httpd.seen, [])
+        # default/logging.conf: the message in the app's log too, under the command's own logger.
+        log = (self.home / "var" / "log" / "splunk" / "elasticsplunk.log").read_text()
+        self.assertRegex(log, r"Level=ERROR, Pid=\d+, Logger=ElasticSplunkUpdate, File=elasticsplunk_update\.py, "
+                              r"Line=\d+, cluster lab doesn't allow updates")
 
     def test_max_updates_across_chunks(self):
         for n in (1, 2):

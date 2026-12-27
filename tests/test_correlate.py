@@ -264,6 +264,10 @@ class CorrelateRunTest(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertEqual(messages[0][0], "ERROR")
         self.assertIn("HTTP 403: security_exception: made-up refusal", messages[0][1])
+        # default/logging.conf: the whole message in the app's log too, under the command's own logger.
+        log = (self.home / "var" / "log" / "splunk" / "elasticsplunk.log").read_text()
+        self.assertRegex(log, r"Level=ERROR, Pid=\d+, Logger=ElasticSplunkCorrelate, File=elasticsplunk_correlate\.py, "
+                              r"Line=\d+, .*HTTP 403: security_exception: made-up refusal")
         code, _, messages, _ = self.run_correlate(["correlate_fields=a=b=c"], [{"a": "1"}])
         self.assertEqual(code, 1)
         self.assertIn("correlate_fields: 'a=b=c' is a field name, or record_field=index_field", messages[0][1])
