@@ -85,6 +85,10 @@ The user in the configuration needs these permissions on the cluster:
 | `indices-list` | index privilege `view_index_metadata` | `indices:monitor/settings/get` and `indices:admin/aliases/get` |
 | `cluster-health` | cluster privilege `monitor` | `cluster:monitor/health` |
 
+On OpenSearch, a user with these permissions on only some indices needs `index=` with `indices-list`. Without it,
+`ess` asks about all indices, and OpenSearch refuses the whole request. Elasticsearch lists only the indices the user
+may see.
+
 # Included libraries
 - splunklib from splunk-sdk-python 3.0.2, and urllib3 2.8.1. Each comes with its `.dist-info` folder from the
   release's wheel: splunklib reads its own version from it for every request to Splunk.
