@@ -7,7 +7,7 @@ Search commands that query Elasticsearch, OpenSearch and Wazuh's index from Splu
 - `esscorrelate` adds the matching documents to each record, like `lookup`;
 - `essupdate` writes fields of the records back into their documents.
 
-**State:** version 1.0.0, for Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise or Splunk
+**State:** version 1.0.1, for Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise or Splunk
 Free with Python 3.13. Tested against fake servers and on Splunk 10.9, Enterprise and Free, against Elasticsearch 9.6
 and OpenSearch 3.10; `ess` also against Wazuh 5.0's index, on Enterprise. Searches written for 0.2 need changes: each
 command's section lists the options that are gone. The commands use Splunk's newer search command protocol and
@@ -22,7 +22,7 @@ A package is the app's folder, `elasticsplunk`, with `bin`, `default`, `metadata
 licence files, without `tests`. From a clone of this repository:
 
 ```
-git -c tar.umask=0022 archive --format=tar.gz --prefix=elasticsplunk/ -o elasticsplunk-1.0.0.tgz HEAD -- \
+git -c tar.umask=0022 archive --format=tar.gz --prefix=elasticsplunk/ -o elasticsplunk-1.0.1.tgz HEAD -- \
     bin default metadata static README.md LICENSE LICENSE_splunk-sdk-python.txt LICENSE_urllib3.txt
 ```
 
