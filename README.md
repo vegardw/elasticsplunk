@@ -7,14 +7,15 @@ Search commands that query Elasticsearch, OpenSearch and Wazuh's index from Splu
 - `esscorrelate` adds the matching documents to each record, like `lookup`;
 - `essupdate` writes fields of the records back into their documents.
 
-**State:** version 1.0.0, for Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python
-3.13. Tested against fake servers and on Splunk Enterprise 10.9 against Elasticsearch 9.6 and OpenSearch 3.10, `ess`
-also against Wazuh 5.0's index; not yet on Splunk Free. Searches written for 0.2 need changes: each command's section
-lists the options that are gone. The commands use Splunk's newer search command protocol and reach the servers over
-the bundled urllib3.
+**State:** version 1.0.0, for Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise or Splunk
+Free with Python 3.13. Tested against fake servers and on Splunk 10.9, Enterprise and Free, against Elasticsearch 9.6
+and OpenSearch 3.10; `ess` also against Wazuh 5.0's index, on Enterprise. Searches written for 0.2 need changes: each
+command's section lists the options that are gone. The commands use Splunk's newer search command protocol and
+reach the servers over the bundled urllib3.
 
 # Requirements
-- Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
+- Splunk Enterprise or Splunk Free with Python 3.13: `default/commands.conf` sets `python.required = 3.13`.
+  Developed for 10.9.
 
 # Installation
 A package is the app's folder, `elasticsplunk`, with `bin`, `default`, `metadata`, `static`, `README.md` and the
@@ -62,8 +63,9 @@ that certificate for `localhost`. To change the secret, post `password` alone to
 `…/storage/passwords/elasticsplunk:lab-wazuh:`. Delete the file afterwards.
 
 The commands read the secret with the search's own session key, so a role that runs them needs the capability
-`list_storage_passwords`, which can read every secret the role can see. On Splunk Free everyone is admin and can read
-them all.
+`list_storage_passwords`, which can read every secret the role can see. Splunk Free has no logins: splunkd answers
+requests without one, and gives every secret, in clear, to whatever reaches its management port (8089 by default).
+Keep that port where only trusted programs reach it.
 
 # The ess command
 `ess` searches a cluster set up in `local/elasticsplunk.json`, in the search's time range from Splunk's time range
