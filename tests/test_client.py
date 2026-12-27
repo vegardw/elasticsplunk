@@ -351,17 +351,18 @@ class SearchTest(unittest.TestCase):
                 with self.assertRaises(client.ServerError) as caught:
                     list(c.search("logs"))
                 self.assertEqual(str(caught.exception),
+                                 f"Is server in elasticsplunk.json right for this cluster? It says {server}. "
                                  f"https://node1:9200: HTTP 400: no handler found for uri [{path}] and method "
-                                 f"[{method}]. Is server in elasticsplunk.json right for this cluster? It says "
-                                 f"{server}.")
+                                 f"[{method}]")
                 self.assertEqual(caught.exception.status, 400)
                 self.assertEqual(len(pool.calls), 1)
 
     def test_wrong_server_type_on_close(self):
         answer = {"error": "no handler found for uri [/_search/point_in_time] and method [DELETE]"}
         c, _ = make_client((400, answer, {}), server=client.OPENSEARCH)
-        with self.assertRaisesRegex(client.ServerError, r"\. Is server in elasticsplunk.json right for this "
-                                                        r"cluster\? It says opensearch\.$"):
+        with self.assertRaisesRegex(client.ServerError, r"^Is server in elasticsplunk.json right for this cluster\? "
+                                                        r"It says opensearch\. https://node1:9200: HTTP 400: no "
+                                                        r"handler found for uri \[/_search/point_in_time\]"):
             c.close_pit("p")
 
     def test_other_errors_get_no_server_hint(self):

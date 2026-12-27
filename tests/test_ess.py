@@ -376,7 +376,8 @@ class EssRunTest(unittest.TestCase):
                             "requestedTenant=null]"}],
             "type": "security_exception", "reason": "no permissions for [indices:monitor/settings/get] and User "
             "[name=made-up-reader, backend_roles=[], requestedTenant=null]"}, "status": 403})
-        hint = 'OpenSearch refuses a list of all indices when the user may see only some of them: give index='
+        hint = ('OpenSearch refuses a list of all indices when the user may see only some of them: give index=, as in '
+                'index="logs-*". ')
         cases = [
             ("opensearch, no index", "opensearch", "/*", (), refused, True),
             ("opensearch, index given", "opensearch", "/logs-*", ("index=logs-*",), refused, False),
@@ -390,17 +391,26 @@ class EssRunTest(unittest.TestCase):
                 code, _, messages, events = self.run_ess("eaddr=lab", "action=indices-list", *args)
                 self.assertEqual((code, events, len(messages)), (1, [], 1))
                 self.assertIn(f"HTTP {answer[0]}: ", messages[0][1])
-                self.assertEqual(hint in messages[0][1], hinted)
+                if hinted:
+                    # Splunk shows only a message's first 256 characters: the hint comes first
+                    self.assertGreater(len(messages[0][1]), 256)
+                    self.assertTrue(messages[0][1][:256].startswith(hint + "http://127.0.0.1:"), messages[0][1])
+                else:
+                    self.assertNotIn("OpenSearch refuses", messages[0][1])
 
     def test_wrong_server_type(self):
         self.configure("opensearch")
-        path = "/logs/_search/point_in_time"
+        index = "logs-made-up-application-with-a-long-name-" + "x" * 80
+        path = f"/{index}/_search/point_in_time"
         self.script("POST", path, (400, {"error": f"no handler found for uri [{path}?keep_alive=5m] and method "
                                                   "[POST]"}))
-        code, _, messages, events = self.run_ess("eaddr=lab", "index=logs")
+        code, _, messages, events = self.run_ess("eaddr=lab", f"index={index}")
         self.assertEqual((code, events, len(messages)), (1, [], 1))
-        self.assertTrue(messages[0][1].endswith("and method [POST]. Is server in elasticsplunk.json right for this "
-                                                "cluster? It says opensearch."), messages[0][1])
+        # Splunk shows only a message's first 256 characters: the hint comes first
+        self.assertGreater(len(messages[0][1]), 256)
+        self.assertTrue(messages[0][1][:256].startswith("Is server in elasticsplunk.json right for this cluster? It "
+                                                        "says opensearch. http://127.0.0.1:"), messages[0][1])
+        self.assertTrue(messages[0][1].endswith("and method [POST]"), messages[0][1])
 
     def test_cluster_health(self):
         self.script("GET", "/_cluster/health", (200, {"cluster_name": "made-up", "status": "green",

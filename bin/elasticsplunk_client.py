@@ -206,13 +206,14 @@ class Client:
 
     def _typed_request(self, method, path, **kwargs):
         """A request on a path that only this server type has. If the server has no such path, the error asks
-        whether the server type is right."""
+        whether the server type is right, before the server's message: Splunk shows only a message's first 256
+        characters."""
         try:
             return self.request(method, path, **kwargs)
         except ServerError as error:
             if error.status == 400 and NO_HANDLER in str(error):
-                raise ServerError(f"{error}. Is server in elasticsplunk.json right for this cluster? It says "
-                                  f"{self.server}.", error.status, error.error_type) from error
+                raise ServerError(f"Is server in elasticsplunk.json right for this cluster? It says {self.server}. "
+                                  f"{error}", error.status, error.error_type) from error
             raise
 
     def open_pit(self, index, keep_alive="1m"):

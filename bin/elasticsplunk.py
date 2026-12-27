@@ -249,7 +249,8 @@ class ElasticSplunk(GeneratingCommand):
             aliases = client.aliases(pattern)
         except ServerError as error:
             if error.status == 403 and not self.index and client.server == OPENSEARCH:
-                raise ServerError(f"{error}. {ALL_INDICES_HINT}", error.status, error.error_type) from error
+                # First: Splunk shows only a message's first 256 characters
+                raise ServerError(f"{ALL_INDICES_HINT}. {error}", error.status, error.error_type) from error
             raise
         now = time.time()
         for name in sorted(settings):
