@@ -4,9 +4,10 @@ ElasticSplunk Search Command
 A Search command to explore Elasticsearch data within Splunk.
 
 **State:** being ported to Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python 3.13.
-So far the bundled splunklib and urllib3 are current releases, and the commands are registered for Splunk's newer
-search command protocol. The commands themselves aren't ported yet: `esscorrelate` and `essupdate` don't compile, and
-the examples below describe the old options.
+So far the bundled splunklib and urllib3 are current releases, the commands are registered for Splunk's newer search
+command protocol, and `bin/elasticsplunk_client.py` talks to all three servers over urllib3. The commands themselves
+aren't ported yet and don't use it: `esscorrelate` and `essupdate` don't compile, and the examples below describe the
+old options.
 
 # Requirements
 - Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
@@ -37,7 +38,9 @@ python3 -I -B -m unittest discover -s tests
 
 `-I` leaves out installed packages, so the tests see only the libraries in `bin/`; `-B` keeps `.pyc` files out of the
 app. The tests check that the bundled libraries match their releases (each file against the wheel's `RECORD`, and the
-licence files), and that `default/commands.conf` uses only settings Splunk allows with `chunked = true`.
+licence files), and that `default/commands.conf` uses only settings Splunk allows with `chunked = true`. They try the
+client in `bin/elasticsplunk_client.py` against a fake and against local servers on 127.0.0.1: paging, failover,
+errors, and TLS with a made-up CA, for which they need the `openssl` command (skipped without it).
 
 # Examples
 
