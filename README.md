@@ -6,9 +6,9 @@ A Search command to explore Elasticsearch data within Splunk.
 **State:** being ported to Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python 3.13.
 So far the bundled splunklib and urllib3 are current releases, the commands are registered for Splunk's newer search
 command protocol, `bin/elasticsplunk_client.py` talks to all three servers over urllib3, and
-`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). The commands themselves
-aren't ported yet and use neither: `esscorrelate` and `essupdate` don't compile, and the examples below describe the
-old options.
+`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess` is ported and
+tested against fake servers, not yet on Splunk. `esscorrelate` and `essupdate` aren't ported: they don't compile, and
+their examples below describe the old options.
 
 # Requirements
 - Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
@@ -48,22 +48,47 @@ The commands read the secret with the search's own session key, so a role that r
 `list_storage_passwords`, which can read every secret the role can see. On Splunk Free everyone is admin and can read
 them all.
 
-# Currently supported
-- Multiple node search
-- Index Specification
-- SSL connections
-- Scroll searches
-- Fields to include
-- Splunk timepicker values
-- Relative time values
-- Timestamp field specification
-- Index listing "action=indices-list"
-- Cluster health "action=cluster-health"
+# The ess command
+`ess` searches a cluster set up in `local/elasticsplunk.json`, in the search's time range from Splunk's time range
+picker.
+
+| Option | Value | Default |
+| --- | --- | --- |
+| `eaddr` | the cluster's name | required |
+| `action` | `search`, `indices-list` or `cluster-health` | `search` |
+| `index` | an index, alias, data stream or pattern; required for `search` | all indices, for `indices-list` |
+| `query` | a query in the query string syntax | `*` |
+| `tsfield` | the timestamp field | the cluster's `tsfield` |
+| `fields`, `exclude_fields` | fields to include or to leave out, separated by commas | all |
+| `limit` | the most events | 10000 |
+| `include_es` | adds `es_index` and `es_id` | `false` |
+| `include_raw` | adds the document as JSON in `_raw` | `false` |
+| `no_timestamp` | no time range or sort; `_time` is the time of the search | `false` |
+| `convert_timestamp` | `false` puts the timestamp field's value in `_time` unchanged | `true` |
+| `get_mapping` | adds every field in the index's mappings, empty where an event has none | `false` |
+
+- Events come newest first, as from Splunk's own searches, so `limit` keeps the latest; they are paged with a point
+  in time. With `no_timestamp=true` they come in index order.
+- Objects become dotted field names, lists several values; `true` and `false` stay words.
+- The timestamp is read as ISO 8601 text, or as milliseconds since 1970, Elasticsearch's default formats; a time
+  without a zone is UTC. Events whose timestamp can't be read have an empty `_time`, with a warning.
+- The old options `earliest`, `latest`, `stype`, `scan`, `use_ssl` and `verify_certs` are gone: the time range comes
+  from Splunk, hosts and TLS settings from the configuration, and indices have had no mapping types since
+  Elasticsearch 7.
+
+The user in the configuration needs these permissions on the cluster:
+
+| Action | Elasticsearch | OpenSearch |
+| --- | --- | --- |
+| `search` | index privilege `read` | action group `read` |
+| `search` with `get_mapping=true` | also `view_index_metadata` | also `indices:admin/mappings/get` |
+| `indices-list` | index privilege `view_index_metadata` | `indices:monitor/settings/get` and `indices:admin/aliases/get` |
+| `cluster-health` | cluster privilege `monitor` | `cluster:monitor/health` |
 
 # Included libraries
 - splunklib from splunk-sdk-python 3.0.2, and urllib3 2.8.1. Each comes with its `.dist-info` folder from the
   release's wheel: splunklib reads its own version from it for every request to Splunk.
-- elasticsearch-py 6.0.0.
+- elasticsearch-py 6.0.0, for `esscorrelate` and `essupdate` until they are ported.
 
 # Tests
 From the repository root, with Python 3.13:
@@ -78,33 +103,26 @@ licence files), and that `default/commands.conf` uses only settings Splunk allow
 client in `bin/elasticsplunk_client.py` against a fake and against local servers on 127.0.0.1: paging, failover,
 errors, and TLS with a made-up CA, for which they need the `openssl` command (skipped without it). They try the
 settings in `bin/elasticsplunk_config.py` with made-up files, and the reading of secrets through splunklib against a
-fake splunkd on 127.0.0.1; its answers follow Splunk's REST API reference, not yet a real Splunk's.
+fake splunkd on 127.0.0.1; its answers follow Splunk's REST API reference, not yet a real Splunk's. They run `ess` as
+Splunk does, from a copy of the app with Splunk's messages on standard input, against a fake cluster on 127.0.0.1, and
+check that the search's session key appears in no output or log.
 
 # Examples
 
-## Search:
-
-When searching with the ess command, it uses by default the Splunk timepicker provided time range unless the earliest and latest parameters are specified.</br>
-When earliest and latest parameters are specified this will be the effective range for the search, even though the range below the search bar shows the one from the timepicker.
-
-### Using the Splunk timepicker provided time range
+## Search
 ```
-|ess eaddr="https://node1:9200,https://node2:9200" index=indexname tsfield="@timestamp" query="field:value AND host:host*"
-```
-
-### Using the earliest and latest parameters
-```
-|ess eaddr="https://node1:9200,https://node2:9200" index=indexname tsfield="@timestamp" latest=now earliest="now-24h" query="field:value AND host:host*"
+| ess eaddr=lab index=logs-* query="level:error AND host.name:web*"
+| ess eaddr=lab index=logs-* fields=message,host.name limit=500 include_es=true
 ```
 
 ## List indices
 ```
-|ess eaddr="https://node1:9200,https://node2:9200" action=indices-list"
+| ess eaddr=lab action=indices-list index=logs-*
 ```
 
 ## Cluster health
 ```
-|ess eaddr="https://node1:9200,https://node2:9200" action=cluster-health"
+| ess eaddr=lab action=cluster-health
 ```
 
 ## Correlation

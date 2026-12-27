@@ -345,6 +345,31 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(pool.calls, [])
 
 
+class MetadataTest(unittest.TestCase):
+    """The calls beyond searching: their paths, with index names quoted as for a search."""
+
+    def test_paths(self):
+        c, pool = make_client(ok({"logs": {"mappings": {}}}), ok({}), ok({}), ok({"status": "green"}))
+        self.assertEqual(c.mapping("logs"), {"logs": {"mappings": {}}})
+        c.index_settings("logs-*,other", ["index.uuid", "index.creation_date"])
+        c.aliases("lögs")
+        self.assertEqual(c.cluster_health(), {"status": "green"})
+        self.assertEqual(pool.urls(), [
+            ("GET", "https://node1:9200/logs/_mapping"),
+            ("GET", "https://node1:9200/logs-*,other/_settings/index.uuid,index.creation_date?flat_settings=true"),
+            ("GET", "https://node1:9200/l%C3%B6gs/_alias"),
+            ("GET", "https://node1:9200/_cluster/health"),
+        ])
+
+    def test_index_names_checked(self):
+        c, pool = make_client()
+        for call in (c.mapping, c.aliases, lambda index: c.index_settings(index, ["index.uuid"])):
+            for index in ("", ".", ".."):
+                with self.subTest(index=index), self.assertRaises(client.ConfigError):
+                    call(index)
+        self.assertEqual(pool.calls, [])
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     """Answers from the server's script: path -> (status, body, headers); records each request."""
 

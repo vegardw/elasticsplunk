@@ -181,6 +181,26 @@ class Client:
             raise ServerError(f"{host}: HTTP {raw.status}: the answer is not a JSON object", raw.status)
         return Response(raw.status, raw.headers, body, host)
 
+    # Calls beyond searching need more than read access: on Elasticsearch, view_index_metadata for the index ones and
+    # monitor for cluster health; on OpenSearch, the actions named with each.
+
+    def mapping(self, index):
+        """The mappings of an index or pattern, by index (OpenSearch: indices:admin/mappings/get)."""
+        return self.request("GET", f"/{_index_path(index)}/_mapping").body
+
+    def index_settings(self, index, names):
+        """Settings by index, flat (index.uuid and the like) (OpenSearch: indices:monitor/settings/get)."""
+        return self.request("GET", f"/{_index_path(index)}/_settings/{','.join(names)}",
+                            params={"flat_settings": "true"}).body
+
+    def aliases(self, index):
+        """The aliases of an index or pattern, by index (OpenSearch: indices:admin/aliases/get)."""
+        return self.request("GET", f"/{_index_path(index)}/_alias").body
+
+    def cluster_health(self):
+        """The cluster's health (OpenSearch: cluster:monitor/health)."""
+        return self.request("GET", "/_cluster/health").body
+
     def open_pit(self, index, keep_alive="1m"):
         """Open a point in time on an index or pattern; returns its ID."""
         params = {"keep_alive": keep_alive}

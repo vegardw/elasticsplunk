@@ -1,371 +1,250 @@
 # ElasticSplunk
-# Search ElasticSearch within Splunk
+# Search Elasticsearch within Splunk
 #
 # Written by Bruno Moura <brunotm@gmail.com>
+# Ported to Elasticsearch 9, OpenSearch 3, Splunk's newer search command protocol and Python 3.13 by Vegard Wærp
 #
+"""The ess command: events from a cluster set up in local/elasticsplunk.json, which eaddr names.
 
-import os
+- action=search, the default: a query_string query on an index, alias, data stream or pattern, in the search's time
+  range, newest first by the timestamp field, paged with a point in time, up to limit events, as Splunk's own
+  searches give them.
+- action=indices-list: the indices that match index (all by default), with their aliases, shards, replicas, creation
+  date and UUID.
+- action=cluster-health: the cluster's health.
+
+Each search's time range comes from Splunk. Errors from the cluster, the config or the secret storage end the search
+with their message.
+"""
+
+import contextlib
+import datetime
+import json
 import re
 import sys
-import json
 import time
-import calendar
-from datetime import datetime
-from pprint import pprint
-from elasticsearch import Elasticsearch, helpers
-from splunklib.searchcommands import \
-    dispatch, GeneratingCommand, Configuration, Option, validators
+
+from splunklib.searchcommands import Configuration, GeneratingCommand, Option, dispatch, validators
+
+import elasticsplunk_config
+from elasticsplunk_client import ClientError, ConfigError
+
+ACTIONS = ("search", "indices-list", "cluster-health")
+INDEX_SETTINGS = ("index.creation_date", "index.number_of_shards", "index.number_of_replicas", "index.uuid")
+PAGE_SIZE = 1000
+KEEP_ALIVE = "5m"  # between pages, which Splunk may ask for some time apart
+NUMBER = re.compile(r"-?\d+(\.\d+)?\Z")
 
 
-# Time units for relative time conversion
-UNITS = {
-    "s": 1,
-    "m": 60,
-    "h": 3600,
-    "d": 86400,
-    "M": 2592000,
-    "y": 31104000,
-}
+def flatten(value, prefix="", fields=None):
+    """Splunk fields from a document: objects become dotted names, lists (of objects too) several values."""
+    if fields is None:
+        fields = {}
+    if isinstance(value, dict):
+        for key, item in value.items():
+            flatten(item, f"{prefix}.{key}" if prefix else str(key), fields)
+    elif isinstance(value, list):
+        for item in value:
+            flatten(item, prefix, fields)
+    elif value is not None and prefix:
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        if prefix not in fields:
+            fields[prefix] = value
+        elif isinstance(fields[prefix], list):
+            fields[prefix].append(value)
+        else:
+            fields[prefix] = [fields[prefix], value]
+    return fields
 
-# Elasticsearch document metadata keys
-KEYS_ELASTIC = ("_index", "_type", "_id", "_score")
-KEY_ELASTIC_SOURCE = "_source"
 
-# Supported actions
-ACTION_SEARCH = "search"
-ACTION_INDICES_LIST = "indices-list"
-ACTION_CLUSTER_HEALTH = "cluster-health"
+def source_value(source, field):
+    """A field's value in a document: a key of its own, or a dotted path through objects."""
+    if field in source:
+        return source[field]
+    value = source
+    for part in field.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
 
-# Config keys
-KEY_CONFIG_EADDR = "hosts"
-KEY_CONFIG_TIMESTAMP = "tsfield"
-KEY_CONFIG_USE_SSL = "use_ssl"
-KEY_CONFIG_VERIFY_CERTS = "verify_certs"
-KEY_CONFIG_FIELDS = "fields"
-KEY_CONFIG_EXCLUDE_FIELDS = "exclude_fields"
-KEY_CONFIG_SOURCE_TYPE = "stype"
-KEY_CONFIG_LATEST = "latest"
-KEY_CONFIG_EARLIEST = "earliest"
-KEY_CONFIG_SCAN = "scan"
-KEY_CONFIG_INDEX = "index"
-KEY_CONFIG_INCLUDE_ES = "include_es"
-KEY_CONFIG_INCLUDE_RAW = "include_raw"
-KEY_CONFIG_LIMIT = "limit"
-KEY_CONFIG_QUERY = "query"
-KEY_CONFIG_NO_TIMESTAMP = "no_timestamp"
-KEY_CONFIG_CONVERT_TIMESTAMP = "convert_timestamp"
-KEY_CONFIG_GET_MAPPING = "get_mapping"
 
-# Splunk keys
-KEY_SPLUNK_TIMESTAMP = "_time"
-KEY_SPLUNK_EARLIEST = "startTime"
-KEY_SPLUNK_LATEST = "endTime"
-KEY_SPLUNK_RAW = "_raw"
+def epoch(value):
+    """Seconds since 1970 from a date as Elasticsearch takes it by default: ISO 8601 text, or milliseconds.
 
-# Default time range
-DEFAULT_EARLIEST = "now-24h"
-DEFAULT_LATEST = "now"
+    A date without a time zone is UTC. None for anything else.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value / 1000
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if NUMBER.match(text):
+        return float(text) / 1000
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    return moment.timestamp()
+
+
+def search_body(query, tsfield=None, earliest=0, latest=0, includes=None, excludes=None):
+    """The search request: query_string, and the time range on tsfield; earliest and latest of 0 are open."""
+    filters = [{"query_string": {"query": query}}]
+    bounds = {}
+    if tsfield and earliest > 0:
+        bounds["gte"] = round(earliest * 1000)
+    if tsfield and latest > 0:
+        bounds["lt"] = round(latest * 1000)  # Splunk's latest time is not part of the range
+    if bounds:
+        filters.insert(0, {"range": {tsfield: {**bounds, "format": "epoch_millis"}}})
+    body = {"query": {"bool": {"filter": filters}}}
+    source = {}
+    if includes:
+        source["includes"] = list(includes)
+    if excludes:
+        source["excludes"] = list(excludes)
+    if source:
+        body["_source"] = source
+    return body
+
+
+def mapping_fields(mappings):
+    """The dotted names of the fields in GET /<index>/_mapping's answer; multi-fields aren't in documents."""
+    names = set()
+
+    def walk(properties, prefix):
+        for name, spec in properties.items():
+            path = f"{prefix}.{name}" if prefix else name
+            if isinstance(spec, dict) and isinstance(spec.get("properties"), dict):
+                walk(spec["properties"], path)
+            else:
+                names.add(path)
+
+    for index in mappings.values():
+        properties = ((index if isinstance(index, dict) else {}).get("mappings") or {}).get("properties")
+        if isinstance(properties, dict):
+            walk(properties, "")
+    return sorted(names)
+
 
 @Configuration()
 class ElasticSplunk(GeneratingCommand):
     """ElasticSplunk custom search command"""
 
-    action = Option(require=False, default=ACTION_SEARCH, doc="[search,indices-list,cluster-health")
-    eaddr = Option(require=False, default="127.0.0.1 9200", doc="server:port,server:port or config item")
-    index = Option(require=False, default=None, doc="Index to search")
-    scan = Option(require=False, default=False, doc="Perform a scan search")
-    stype = Option(require=False, default=None, doc="Source/doc_type")
-    tsfield = Option(require=False, default="@timestamp", doc="Field holding the event timestamp")
-    query = Option(require=False, default="*", doc="Query string in ES DSL")
-    fields = Option(require=False, default=None, doc="Only include selected fields")
-    exclude_fields = Option(require=False, default=None, doc="Exclude selected fields")
-    limit = Option(require=False, default=10000, doc="Max number of hits")
-    include_es = Option(require=False, default=False, doc="Include Elasticsearch relevant fields")
-    include_raw = Option(require=False, default=False, doc="Include event source")
-    use_ssl = Option(require=False, default=None, doc="Use SSL")
-    verify_certs = Option(require=False, default=None, doc="Verify SSL Certificates")
-    no_timestamp = Option(require=False, default=False, doc="Elastic data has no timestamps, generate dummy")
-    convert_timestamp = Option(require=False, default=True, doc="Convert timestamps from text to unix timestamp")
-    get_mapping = Option(require=False, default=False, doc="Get elasticsearch mapping and generate blank line with all fields")
-    earliest = Option(require=False, default=None,
-                      doc="Earliest event, format relative eg. now-4h or 2016-11-18T23:45:00")
-    latest = Option(require=False, default=None,
-                    doc="Latest event, format 2016-11-17T23:45:00")
+    eaddr = Option(require=True, doc="The cluster's name in local/elasticsplunk.json")
+    action = Option(require=False, default="search", validate=validators.Set(*ACTIONS),
+                    doc="search, indices-list or cluster-health")
+    index = Option(require=False, default=None, doc="Index, alias, data stream or pattern")
+    tsfield = Option(require=False, default=None, doc="Field holding the event timestamp; default: the cluster's")
+    query = Option(require=False, default="*", doc="Query in query_string syntax")
+    fields = Option(require=False, default=None, validate=validators.List(), doc="Only include these fields")
+    exclude_fields = Option(require=False, default=None, validate=validators.List(), doc="Leave out these fields")
+    limit = Option(require=False, default=10000, validate=validators.Integer(minimum=1), doc="Max number of events")
+    include_es = Option(require=False, default=False, validate=validators.Boolean(),
+                        doc="Add es_index and es_id")
+    include_raw = Option(require=False, default=False, validate=validators.Boolean(),
+                         doc="Add the document as JSON in _raw")
+    no_timestamp = Option(require=False, default=False, validate=validators.Boolean(),
+                          doc="No time range or sort; _time is the time of the search")
+    convert_timestamp = Option(require=False, default=True, validate=validators.Boolean(),
+                               doc="Convert the timestamp field to _time; false puts its value in _time unchanged")
+    get_mapping = Option(require=False, default=False, validate=validators.Boolean(),
+                         doc="Add every field in the index's mappings, empty where a document has none")
 
-    @staticmethod
-    def parse_dates(time_value):
-        """Parse relative dates if specified"""
+    _warned = False
 
-        if isinstance(time_value, int):
-            return time_value
+    def _register(self, fields):
+        """Register an event's fields and return it.
 
-        if re.search(r"^now$", time_value):
-            return int(time.time())
-
-        match = re.search(r"^now-(\d+)([a-zA-Z])$", time_value)
-        if match:
-            multi, unit = match.groups()
-            return int(multi) * UNITS[unit]
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%d")))
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}T\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%dT%H")))
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%dT%H:%M")))
-
-        if re.search(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$", time_value):
-            return int(time.mktime(time.strptime(time_value, "%Y-%m-%dT%H:%M:%S")))
-
-    @staticmethod
-    def to_epoch(timestring):
-        """Convert UTC date string returned by elasticsearch to epoch"""
-        dt = datetime.strptime(timestring, "%Y-%m-%dT%H:%M:%S.%fZ")
-        return str(calendar.timegm(dt.timetuple())) + "." + str(dt.microsecond)
-
-    def _get_search_config(self):
-        """Parse and configure search parameters"""
-
-        # Load default configs if available
-        app_path = os.path.dirname(os.path.abspath(__file__)) + "/.."
-        local_config = "{0}/local/elasticsplunk.json".format(app_path)
-        if os.path.isfile(local_config):
-            config_file = open(local_config)
-            config = json.load(config_file)
-        else:
-            config = {}
-
-        # Load eaddr stored config
-        if self.eaddr in config:
-            config = config[self.eaddr]
-        else:
-            config[KEY_CONFIG_EADDR] = self.eaddr.split(",")
-
-        if KEY_CONFIG_TIMESTAMP not in config:
-            config[KEY_CONFIG_TIMESTAMP] = self.tsfield
-            # raise Exception("Required tsfield parameter not specified")
-
-        # Handle SSL connections
-        if self.use_ssl != None:
-            config[KEY_CONFIG_USE_SSL] = True if self.use_ssl == "true" else False
-        elif KEY_CONFIG_USE_SSL not in config:
-            config[KEY_CONFIG_USE_SSL] = False
-
-        if not config[KEY_CONFIG_USE_SSL]:
-            config[KEY_CONFIG_VERIFY_CERTS] = False
-        elif self.verify_certs != None:
-            config[KEY_CONFIG_VERIFY_CERTS] = True if self.verify_certs == "true" else False
-        elif KEY_CONFIG_VERIFY_CERTS not in config:
-            config[KEY_CONFIG_VERIFY_CERTS] = False
-
-        # Fields to fetch
-        if self.fields:
-            config[KEY_CONFIG_FIELDS] = self.fields.split(",")
-            if not config[KEY_CONFIG_TIMESTAMP] in config[KEY_CONFIG_FIELDS]:
-                config[KEY_CONFIG_FIELDS].append(config[KEY_CONFIG_TIMESTAMP])
-        else:
-            config[KEY_CONFIG_FIELDS] = None
-
-        # Fields to exclude
-        if self.exclude_fields:
-            config[KEY_CONFIG_EXCLUDE_FIELDS] = self.exclude_fields.split(",")
-        else:
-            config[KEY_CONFIG_EXCLUDE_FIELDS] = None
-
-        # source type
-        config[KEY_CONFIG_SOURCE_TYPE] = self.stype.split(",") if self.stype else None
-
-        if self.latest:
-            config[KEY_CONFIG_LATEST] = self.parse_dates(self.latest)
-        elif hasattr(self.search_results_info, KEY_SPLUNK_LATEST):
-            config[KEY_CONFIG_LATEST] = int(self.search_results_info.endTime)
-        else:
-            config[KEY_CONFIG_LATEST] = self.parse_dates(DEFAULT_LATEST)
-
-        if self.earliest:
-            config[KEY_CONFIG_EARLIEST] = config[KEY_CONFIG_LATEST] - self.parse_dates(self.earliest)
-        elif hasattr(self.search_results_info, KEY_SPLUNK_EARLIEST):
-             config[KEY_CONFIG_EARLIEST] = int(self.search_results_info.startTime)
-        else:
-            config[KEY_CONFIG_EARLIEST] = config[KEY_CONFIG_LATEST] - self.parse_dates(DEFAULT_EARLIEST)
-
-        config[KEY_CONFIG_SCAN] = True if self.scan in [True, "true", "True", 1, "y"] else False
-        config[KEY_CONFIG_INDEX] = self.index
-        config[KEY_CONFIG_INCLUDE_ES] = self.include_es
-        config[KEY_CONFIG_INCLUDE_RAW] = self.include_raw
-        config[KEY_CONFIG_LIMIT] = self.limit
-        config[KEY_CONFIG_QUERY] = self.query
-        config[KEY_CONFIG_NO_TIMESTAMP] = True if self.no_timestamp in [True, "true", "True", 1, "y"] else False
-        config[KEY_CONFIG_CONVERT_TIMESTAMP] = True if self.convert_timestamp in [True, "true", "True", 1, "y"] else False
-        config[KEY_CONFIG_GET_MAPPING] = True if self.get_mapping in [True, "true", "True", 1, "y"] else False
-
-        return config
-
-
-    def _parse_hit(self, config, hit, all_fields):
-        """Parse a Elasticsearch Hit"""
-
-        event = {}
-        if config[KEY_CONFIG_NO_TIMESTAMP]:
-            event[KEY_SPLUNK_TIMESTAMP] = time.time()
-        elif config[KEY_CONFIG_CONVERT_TIMESTAMP]:
-            event[KEY_SPLUNK_TIMESTAMP] = self.to_epoch(hit[KEY_ELASTIC_SOURCE][config[KEY_CONFIG_TIMESTAMP]])
-        else:
-            event[KEY_SPLUNK_TIMESTAMP] = hit[KEY_ELASTIC_SOURCE][config[KEY_CONFIG_TIMESTAMP]]
-        for key in hit[KEY_ELASTIC_SOURCE]:
-            if key != config[KEY_CONFIG_TIMESTAMP]:
-                if isinstance(hit[KEY_ELASTIC_SOURCE][key], dict):
-                    event.update(_flattern(key, hit[KEY_ELASTIC_SOURCE][key]))
-                else:
-                    event[key] = hit[KEY_ELASTIC_SOURCE][key]
-
-        if config[KEY_CONFIG_INCLUDE_ES]:
-            for key in KEYS_ELASTIC:
-                event["es{0}".format(key)] = hit[key]
-
-        if config[KEY_CONFIG_INCLUDE_RAW]:
-            event[KEY_SPLUNK_RAW] = json.dumps(hit)
-
-        for field in all_fields:
-            if not field in event:
-                event[field] = None
-
-        return event
-
-
-    def _list_indices(self, esclient):
-        """List indices in given Elasticsearch nodes"""
-
-        indices = esclient.indices.get('*')
-        for name in indices:
-            pprint(name)
-            event = {}
-            event[KEY_SPLUNK_TIMESTAMP] = int(time.time())
-            event["name"] = name
-            event["aliases"] = ",".join(indices[name]["aliases"].keys())
-            event["mappings"] = ",".join(indices[name]["mappings"].keys())
-            event["creation_date"] = indices[name]["settings"]["index"]["creation_date"]
-            event["number_of_shards"] = indices[name]["settings"]["index"]["number_of_shards"]
-            event["number_of_replicas"] = indices[name]["settings"]["index"]["number_of_replicas"]
-            event["uuid"] = indices[name]["settings"]["index"]["uuid"]
-            yield event
-
-    def _cluster_health(self, esclient):
-        """Fetch cluster status"""
-        status = esclient.cluster.health()
-        status[KEY_SPLUNK_TIMESTAMP] = int(time.time())
-        yield status
-
-    def _search(self, esclient, config):
-        """Search Generate events to Splunk from a Elasticsearch search"""
-
-        all_fields = []
-        if config[KEY_CONFIG_GET_MAPPING]:
-            mapping = esclient.indices.get_mapping(index=config[KEY_CONFIG_INDEX],
-                                           doc_type=config[KEY_CONFIG_SOURCE_TYPE],)
-            indices = gen_dict_extract("properties",mapping)
-            for fields in indices:
-                for field in fields:
-                        all_fields.append(field)
-
-        # Search body
-        # query-string-syntax
-        # www.elastic.co/guide/en/elasticsearch/reference/current/query-dsl-query-string-query.html
-        if config[KEY_CONFIG_NO_TIMESTAMP]:
-            body = {
-                "query": {
-                    "query_string" : {
-                        "query" : config[KEY_CONFIG_QUERY],
-                    }
-                }
-            }
-        else:
-            body = {
-                "sort":[{config[KEY_CONFIG_TIMESTAMP]:{"order": "asc"}}],
-                "query": {
-                    "bool": {
-                        "must": [
-                            {"range": {
-                                config[KEY_CONFIG_TIMESTAMP]: {
-                                    "gte": config[KEY_CONFIG_EARLIEST],
-                                    "lte": config[KEY_CONFIG_LATEST],
-                                    "format": "epoch_second",
-                                }
-                            }},
-                            {"query_string" : {
-                                "query" : config[KEY_CONFIG_QUERY],
-                            }}
-                        ]
-                    }
-                }
-            }
-
-        # Execute search
-        if config[KEY_CONFIG_SCAN]:
-            res = helpers.scan(esclient,
-                               size=config[KEY_CONFIG_LIMIT],
-                               index=config[KEY_CONFIG_INDEX],
-                               _source_include=config[KEY_CONFIG_FIELDS],
-                               _source_exclude=config[KEY_CONFIG_EXCLUDE_FIELDS],
-                               doc_type=config[KEY_CONFIG_SOURCE_TYPE],
-                               query=body)
-            for hit in res:
-                yield self._parse_hit(config, hit, all_fields)
-        else:
-            res = esclient.search(index=config[KEY_CONFIG_INDEX],
-                                  size=config[KEY_CONFIG_LIMIT],
-                                  _source_include=config[KEY_CONFIG_FIELDS],
-                                  _source_exclude=config[KEY_CONFIG_EXCLUDE_FIELDS],
-                                  doc_type=config[KEY_CONFIG_SOURCE_TYPE],
-                                  body=body)
-            for hit in res['hits']['hits']:
-                yield self._parse_hit(config, hit, all_fields)
+        splunklib writes, for each chunk of events, the fields of its first event and those registered through
+        add_field. add_field, not gen_record(**fields): a field may be called self.
+        """
+        for name, value in fields.items():
+            self.add_field(fields, name, value)
+        return fields
 
     def generate(self):
         """Generate events to Splunk"""
+        try:
+            cluster = elasticsplunk_config.cluster(self.eaddr)
+            info = self.metadata.searchinfo
+            service = elasticsplunk_config.splunk_service(info) if cluster.login else None
+            client = elasticsplunk_config.make_client(cluster, service)
+            if self.action == "indices-list":
+                yield from self._indices(client)
+            elif self.action == "cluster-health":
+                health = flatten(client.cluster_health())
+                health["_time"] = time.time()
+                yield self._register(health)
+            else:
+                yield from self._search(client, cluster, info)
+        except ClientError as error:
+            self.logger.error("%s", error)
+            self.write_error("{}", str(error))  # the message itself may hold braces
+            sys.exit(1)
 
-        # Get config
-        config = self._get_search_config()
+    def _search(self, client, cluster, info):
+        if not self.index:
+            raise ConfigError("action=search needs index")
+        tsfield = self.tsfield or cluster.tsfield
+        timed = not self.no_timestamp
+        includes = list(self.fields) if self.fields else None
+        if includes and timed and tsfield not in includes:
+            includes.append(tsfield)
+        body = search_body(self.query, tsfield if timed else None, getattr(info, "earliest_time", 0),
+                           getattr(info, "latest_time", 0), includes, self.exclude_fields)
+        if self.get_mapping:
+            # Registered fields are written for every event, empty where an event has none.
+            self._register(dict.fromkeys(mapping_fields(client.mapping(self.index))))
+        hits = client.search(self.index, body, sort_field=tsfield if timed else None, order="desc" if timed else "asc",
+                             page_size=min(PAGE_SIZE, self.limit), limit=self.limit, keep_alive=KEEP_ALIVE)
+        with contextlib.closing(hits):
+            for hit in hits:
+                yield self._register(self._event(hit, tsfield, timed))
 
-        # Create Elasticsearch client
-        esclient = Elasticsearch(
-            config[KEY_CONFIG_EADDR],
-            verify_certs=config[KEY_CONFIG_VERIFY_CERTS],
-            use_ssl=config[KEY_CONFIG_USE_SSL])
-
-        if self.action == ACTION_SEARCH:
-            return self._search(esclient, config)
-        if self.action == ACTION_INDICES_LIST:
-            return self._list_indices(esclient)
-        if self.action == ACTION_CLUSTER_HEALTH:
-            return self._cluster_health(esclient)
-
-def _flattern(key, data):
-    result = {}
-    for inkey in data:
-        if isinstance(data[inkey], dict):
-            for inkey2, value in _flattern(inkey, data[inkey]).items():
-                result[key+"."+inkey2] = value
+    def _event(self, hit, tsfield, timed):
+        source = hit.get("_source")
+        if not isinstance(source, dict):
+            source = {}
+        event = flatten(source)
+        if not timed:
+            event["_time"] = time.time()
         else:
-            result[key+"."+inkey] = data[inkey]
-    return result
+            value = source_value(source, tsfield)
+            moment = epoch(value) if self.convert_timestamp else value
+            if moment is not None:
+                event["_time"] = moment
+            elif not self._warned:
+                self._warned = True
+                self.write_warning("{}", f"some events have no {tsfield} that ess can read as a time: their _time "
+                                         "is empty")
+        if self.include_es:
+            event["es_index"] = hit.get("_index")
+            event["es_id"] = hit.get("_id")
+        if self.include_raw:
+            event["_raw"] = json.dumps(source, ensure_ascii=False)
+        return event
 
-# Find all occurrences of a key in nested python dictionaries and lists
-# By "hexerei software"
-# from https://stackoverflow.com/questions/9807634/find-all-occurrences-of-a-key-in-nested-python-dictionaries-and-lists
-def gen_dict_extract(key, var):
-    if hasattr(var,'iteritems'):
-        for k, v in var.iteritems():
-            if k == key:
-                yield v
-            if isinstance(v, dict):
-                for result in gen_dict_extract(key, v):
-                    yield result
-            elif isinstance(v, list):
-                for d in v:
-                    for result in gen_dict_extract(key, d):
-                        yield result
+    def _indices(self, client):
+        pattern = self.index or "*"
+        settings = client.index_settings(pattern, INDEX_SETTINGS)
+        aliases = client.aliases(pattern)
+        now = time.time()
+        for name in sorted(settings):
+            values = (settings[name] if isinstance(settings[name], dict) else {}).get("settings") or {}
+            names = (aliases.get(name) if isinstance(aliases.get(name), dict) else {}).get("aliases") or {}
+            yield self._register({
+                "_time": now, "name": name, "aliases": sorted(names),
+                "creation_date": values.get("index.creation_date"),
+                "number_of_shards": values.get("index.number_of_shards"),
+                "number_of_replicas": values.get("index.number_of_replicas"), "uuid": values.get("index.uuid"),
+            })
+
 
 dispatch(ElasticSplunk, sys.argv, sys.stdin, sys.stdout, __name__)
