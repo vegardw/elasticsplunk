@@ -6,10 +6,9 @@ A Search command to explore Elasticsearch data within Splunk.
 **State:** being ported to Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python 3.13.
 So far the bundled splunklib and urllib3 are current releases, the commands are registered for Splunk's newer search
 command protocol, `bin/elasticsplunk_client.py` talks to all three servers over urllib3, and
-`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess` and
-`esscorrelate` are ported, and tested against fake servers and on Splunk Enterprise 10.9 against Elasticsearch 9.6 and
-OpenSearch 3.10; `ess` also against Wazuh 5.0's index. `essupdate` is ported, and so far tested against fake servers
-only.
+`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess`,
+`esscorrelate` and `essupdate` are ported, and tested against fake servers and on Splunk Enterprise 10.9 against
+Elasticsearch 9.6 and OpenSearch 3.10; `ess` also against Wazuh 5.0's index.
 
 # Requirements
 - Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
@@ -175,10 +174,20 @@ the same cluster with a user who may write.
   document, indices have had no mapping types since Elasticsearch 7, and hosts and TLS settings come from the
   configuration.
 
-The user in the configuration needs, on the documents' indices, the index privilege `index` or `write`
-(Elasticsearch) or the action group `index` or `write` (OpenSearch). With Elasticsearch's `index`, a field the index
-doesn't have yet also needs `auto_configure`, Elasticsearch's docs say; `write` allows that, and deleting documents
-too.
+The user in the configuration needs:
+
+| | Elasticsearch | OpenSearch |
+| --- | --- | --- |
+| On the documents' indices | the index privilege `index` | the action group `index` |
+| Where updates add fields | also `auto_configure` | nothing more |
+| On the cluster | nothing | `indices:data/write/bulk` |
+
+- On Elasticsearch, `index` alone lets an update add a field to an index, but not to a data stream, and
+  Elasticsearch's docs deprecate that: they say to grant `auto_configure` for it. OpenSearch's `index` includes
+  mapping changes.
+- OpenSearch writes each update that changes a document as a bulk request of one, which needs the cluster
+  permission. It is in the action group `cluster_composite_ops`, which also grants alias changes and reindexing.
+- `write`, on either server, also allows deleting documents.
 
 # Included libraries
 - splunklib from splunk-sdk-python 3.0.2, and urllib3 2.8.1. Each comes with its `.dist-info` folder from the
