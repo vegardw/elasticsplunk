@@ -1,6 +1,4 @@
-# coding=utf-8
-#
-# Copyright © 2011-2015 Splunk, Inc.
+# Copyright © 2011-2026 Splunk, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License"): you may
 # not use this file except in compliance with the License. You may obtain
@@ -14,18 +12,16 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
-from __future__ import absolute_import, division, print_function, unicode_literals
+import sys
 
-from .decorators import ConfigurationSetting
-from .search_command import SearchCommand
-
-from itertools import imap, ifilter
+from splunklib.searchcommands.decorators import ConfigurationSetting
+from splunklib.searchcommands.search_command import SearchCommand
 
 # P1 [O] TODO: Discuss generates_timeorder in the class-level documentation for GeneratingCommand
 
 
 class GeneratingCommand(SearchCommand):
-    """ Generates events based on command arguments.
+    """Generates events based on command arguments.
 
     Generating commands receive no input and must be the first command on a pipeline. There are three pipelines:
     streams, events, and reports. The streams pipeline generates or processes time-ordered event records on an
@@ -56,7 +52,7 @@ class GeneratingCommand(SearchCommand):
     +==========+=====================================+============================================+
     | streams  | streaming=True[,local=[True|False]] | type='streaming'[,distributed=[true|false] |
     +----------+-------------------------------------+--------------------------------------------+
-    | events   | retainsevents=True, streaming=False | type='eventing'                            |
+    | events   | retainsevents=True, streaming=False | type='events'                              |
     +----------+-------------------------------------+--------------------------------------------+
     | reports  | streaming=False                     | type='reporting'                           |
     +----------+-------------------------------------+--------------------------------------------+
@@ -92,9 +88,10 @@ class GeneratingCommand(SearchCommand):
     +==========+===================================================+===================================================+
     | streams  | 1. Add this line to your command's stanza in      | 1. Add this configuration setting to your code:   |
     |          |                                                   |                                                   |
-    |          |    default/commands.conf.                         |    .. code-block:: python                         |
-    |          |    .. code-block:: python                         |        @Configuration(distributed=True)           |
-    |          |        local = false                              |        class SomeCommand(GeneratingCommand)       |
+    |          |    default/commands.conf::                        |    ..  code-block:: python                        |
+    |          |                                                   |                                                   |
+    |          |        local = false                              |        @Configuration(distributed=True)           |
+    |          |                                                   |        class SomeCommand(GeneratingCommand)       |
     |          |                                                   |            ...                                    |
     |          | 2. Restart splunk                                 |                                                   |
     |          |                                                   | 2. You are good to go; no need to restart Splunk  |
@@ -112,29 +109,33 @@ class GeneratingCommand(SearchCommand):
     |          | settings to your command class:                   | setting to your command class:                    |
     |          |                                                   |                                                   |
     |          | .. code-block:: python                            | .. code-block:: python                            |
-    |          |     @Configuration(                               |     @Configuration(type='eventing')               |
+    |          |                                                   |                                                   |
+    |          |     @Configuration(                               |     @Configuration(type='events')                 |
     |          |         retainsevents=True, streaming=False)      |     class SomeCommand(GeneratingCommand)          |
     |          |     class SomeCommand(GeneratingCommand)          |         ...                                       |
     |          |         ...                                       |                                                   |
     |          |                                                   |                                                   |
     |          | Or add these lines to default/commands.conf:      |                                                   |
     |          |                                                   |                                                   |
-    |          | .. code-block::                                   |                                                   |
-    |          |     retains events = true                         |                                                   |
+    |          | ..  code-block:: text                             |                                                   |
+    |          |                                                   |                                                   |
+    |          |     retainsevents = true                          |                                                   |
     |          |     streaming = false                             |                                                   |
     +----------+---------------------------------------------------+---------------------------------------------------+
 
     Configure your command class like this, if you wish to support both protocols:
 
-    .. code-block:: python
-        @Configuration(type='eventing', retainsevents=True, streaming=False)
+    ..  code-block:: python
+
+        @Configuration(type='events', retainsevents=True, streaming=False)
         class SomeCommand(GeneratingCommand)
             ...
 
     You might also consider adding these lines to commands.conf instead of adding them to your command class:
 
-    .. code-block:: python
-        retains events = false
+    ..  code-block:: python
+
+        retainsevents = false
         streaming = false
 
     Reporting Generating command
@@ -149,43 +150,48 @@ class GeneratingCommand(SearchCommand):
     |          | settings to your command class:                   | setting to your command class:                    |
     |          |                                                   |                                                   |
     |          | .. code-block:: python                            | .. code-block:: python                            |
+    |          |                                                   |                                                   |
     |          |     @Configuration(retainsevents=False)           |     @Configuration(type='reporting')              |
     |          |     class SomeCommand(GeneratingCommand)          |     class SomeCommand(GeneratingCommand)          |
     |          |         ...                                       |         ...                                       |
     |          |                                                   |                                                   |
     |          | Or add this lines to default/commands.conf:       |                                                   |
     |          |                                                   |                                                   |
-    |          | .. code-block::                                   |                                                   |
-    |          |     retains events = false                        |                                                   |
+    |          | .. code-block:: text                              |                                                   |
+    |          |                                                   |                                                   |
+    |          |     retainsevents = false                         |                                                   |
     |          |     streaming = false                             |                                                   |
     +----------+---------------------------------------------------+---------------------------------------------------+
 
     Configure your command class like this, if you wish to support both protocols:
 
-    .. code-block:: python
+    ..  code-block:: python
+
         @Configuration(type='reporting', streaming=False)
         class SomeCommand(GeneratingCommand)
             ...
 
     You might also consider adding these lines to commands.conf instead of adding them to your command class:
 
-    .. code-block:: python
-        retains events = false
+    ..  code-block:: text
+
+        retainsevents = false
         streaming = false
 
     """
+
     # region Methods
 
     def generate(self):
-        """ A generator that yields records to the Splunk processing pipeline
+        """A generator that yields records to the Splunk processing pipeline
 
         You must override this method.
 
         """
-        raise NotImplementedError('GeneratingCommand.generate(self)')
+        raise NotImplementedError("GeneratingCommand.generate(self)")
 
     def _execute(self, ifile, process):
-        """ Execution loop
+        """Execution loop
 
         :param ifile: Input file object. Unused.
         :type ifile: file
@@ -193,20 +199,71 @@ class GeneratingCommand(SearchCommand):
         :return: `None`.
 
         """
-        self._record_writer.write_records(self.generate())
+        if self._protocol_version == 2:
+            self._execute_v2(ifile, self.generate())
+        else:
+            assert self._protocol_version == 1
+            self._record_writer.write_records(self.generate())
         self.finish()
+
+    def _execute_chunk_v2(self, process, chunk):
+        count = 0
+        records = []
+        for row in process:
+            records.append(row)
+            count += 1
+            if count == self._record_writer._maxresultrows:
+                break
+
+        for row in records:
+            self._record_writer.write_record(row)
+
+        if count == self._record_writer._maxresultrows:
+            self._finished = False
+        else:
+            self._finished = True
+
+    def process(self, argv=sys.argv, ifile=sys.stdin, ofile=sys.stdout, allow_empty_input=True):
+        """Process data.
+
+        :param argv: Command line arguments.
+        :type argv: list or tuple
+
+        :param ifile: Input data file.
+        :type ifile: file
+
+        :param ofile: Output data file.
+        :type ofile: file
+
+        :param allow_empty_input: For generating commands, it must be true. Doing otherwise will cause an error.
+        :type allow_empty_input: bool
+
+        :return: :const:`None`
+        :rtype: NoneType
+
+        """
+
+        # Generating commands are expected to run on an empty set of inputs as the first command being run in a search,
+        # also this class implements its own separate _execute_chunk_v2 method which does not respect allow_empty_input
+        # so ensure that allow_empty_input is always True
+
+        if not allow_empty_input:
+            raise ValueError("allow_empty_input cannot be False for Generating Commands")
+        return super().process(argv=argv, ifile=ifile, ofile=ofile, allow_empty_input=True)
 
     # endregion
 
     # region Types
 
     class ConfigurationSettings(SearchCommand.ConfigurationSettings):
-        """ Represents the configuration settings for a :code:`GeneratingCommand` class.
+        """Represents the configuration settings for a :code:`GeneratingCommand` class."""
 
-        """
         # region SCP v1/v2 Properties
 
-        generating = ConfigurationSetting(readonly=True, value=True, doc='''
+        generating = ConfigurationSetting(
+            readonly=True,
+            value=True,
+            doc="""
             Tells Splunk that this command generates events, but does not process inputs.
 
             Generating commands must appear at the front of the search pipeline identified by :meth:`type`.
@@ -215,31 +272,37 @@ class GeneratingCommand(SearchCommand):
 
             Supported by: SCP 1, SCP 2
 
-            ''')
+            """,
+        )
 
         # endregion
 
         # region SCP v1 Properties
 
-        generates_timeorder = ConfigurationSetting(doc='''
+        generates_timeorder = ConfigurationSetting(
+            doc="""
             :const:`True`, if the command generates new events.
 
             Default: :const:`False`
 
             Supported by: SCP 1
 
-            ''')
+            """
+        )
 
-        local = ConfigurationSetting(doc='''
+        local = ConfigurationSetting(
+            doc="""
             :const:`True`, if the command should run locally on the search head.
 
             Default: :const:`False`
 
             Supported by: SCP 1
 
-            ''')
+            """
+        )
 
-        retainsevents = ConfigurationSetting(doc='''
+        retainsevents = ConfigurationSetting(
+            doc="""
             :const:`True`, if the command retains events the way the sort, dedup, and cluster commands do, or whether it
             transforms them the way the stats command does.
 
@@ -247,22 +310,27 @@ class GeneratingCommand(SearchCommand):
 
             Supported by: SCP 1
 
-            ''')
+            """
+        )
 
-        streaming = ConfigurationSetting(doc='''
+        streaming = ConfigurationSetting(
+            doc="""
             :const:`True`, if the command is streamable.
 
             Default: :const:`True`
 
             Supported by: SCP 1
 
-            ''')
+            """
+        )
 
         # endregion
 
         # region SCP v2 Properties
 
-        distributed = ConfigurationSetting(value=False, doc='''
+        distributed = ConfigurationSetting(
+            value=False,
+            doc="""
             True, if this command should be distributed to indexers.
 
             This value is ignored unless :meth:`type` is equal to :const:`streaming`. It is only this command type that
@@ -272,15 +340,18 @@ class GeneratingCommand(SearchCommand):
 
             Supported by: SCP 2
 
-            ''')
+            """,
+        )
 
-        type = ConfigurationSetting(value='streaming', doc='''
+        type = ConfigurationSetting(
+            value="streaming",
+            doc="""
             A command type name.
 
             ====================  ======================================================================================
             Value                 Description
             --------------------  --------------------------------------------------------------------------------------
-            :const:`'eventing'`   Runs as the first command in the Splunk events pipeline. Cannot be distributed.
+            :const:`'events'`     Runs as the first command in the Splunk events pipeline. Cannot be distributed.
             :const:`'reporting'`  Runs as the first command in the Splunk reports pipeline. Cannot be distributed.
             :const:`'streaming'`  Runs as the first command in the Splunk streams pipeline. May be distributed.
             ====================  ======================================================================================
@@ -289,7 +360,8 @@ class GeneratingCommand(SearchCommand):
 
             Supported by: SCP 2
 
-            ''')
+            """,
+        )
 
         # endregion
 
@@ -297,24 +369,31 @@ class GeneratingCommand(SearchCommand):
 
         @classmethod
         def fix_up(cls, command):
-            """ Verifies :code:`command` class structure.
-
-            """
+            """Verifies :code:`command` class structure."""
             if command.generate == GeneratingCommand.generate:
-                raise AttributeError('No GeneratingCommand.generate override')
+                raise AttributeError("No GeneratingCommand.generate override")
 
+        # TODO: Stop looking like a dictionary because we don't obey the semantics
+        # N.B.: Does not use Python 2 dict copy semantics
         def iteritems(self):
             iteritems = SearchCommand.ConfigurationSettings.iteritems(self)
             version = self.command.protocol_version
             if version == 2:
-                iteritems = ifilter(lambda (name, value): name != 'distributed', iteritems)
-                if self.distributed and self.type == 'streaming':
-                    iteritems = imap(
-                        lambda (name, value): (name, 'stateful') if name == 'type' else (name, value), iteritems)
+                iteritems = [
+                    name_value1 for name_value1 in iteritems if name_value1[0] != "distributed"
+                ]
+                if not self.distributed and self.type == "streaming":
+                    iteritems = [
+                        (name_value[0], "stateful")
+                        if name_value[0] == "type"
+                        else (name_value[0], name_value[1])
+                        for name_value in iteritems
+                    ]
             return iteritems
 
-        pass
+        # N.B.: Does not use Python 3 dict view semantics
+        items = iteritems
+
         # endregion
 
-    pass
     # endregion

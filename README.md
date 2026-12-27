@@ -3,6 +3,14 @@ ElasticSplunk Search Command
 
 A Search command to explore Elasticsearch data within Splunk.
 
+**State:** being ported to Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python 3.13.
+So far the bundled splunklib and urllib3 are current releases, and the commands are registered for Splunk's newer
+search command protocol. The commands themselves aren't ported yet: `esscorrelate` and `essupdate` don't compile, and
+the examples below describe the old options.
+
+# Requirements
+- Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
+
 # Currently supported
 - Multiple node search
 - Index Specification
@@ -16,9 +24,20 @@ A Search command to explore Elasticsearch data within Splunk.
 - Cluster health "action=cluster-health"
 
 # Included libraries
-- elasticsearch-py
-- urllib3
-- splunklib from the splunk-sdk-python
+- splunklib from splunk-sdk-python 3.0.2, and urllib3 2.8.1. Each comes with its `.dist-info` folder from the
+  release's wheel: splunklib reads its own version from it for every request to Splunk.
+- elasticsearch-py 6.0.0.
+
+# Tests
+From the repository root, with Python 3.13:
+
+```
+python3 -I -B -m unittest discover -s tests
+```
+
+`-I` leaves out installed packages, so the tests see only the libraries in `bin/`; `-B` keeps `.pyc` files out of the
+app. The tests check that the bundled libraries match their releases (each file against the wheel's `RECORD`, and the
+licence files), and that `default/commands.conf` uses only settings Splunk allows with `chunked = true`.
 
 # Examples
 
@@ -56,6 +75,9 @@ When earliest and latest parameters are specified this will be the effective ran
 ```
 |ess eaddr="https://node:9200" index=indexname tsfield="@timestamp" query="field:value" include_es=true | eval newfield="foo" | essupdate
 ```
+
+`essupdate` changes documents, so it is registered with `is_risky = true`: Splunk Web warns when a link or URL opens
+a search that uses it. Searches typed in by hand get no warning.
 
 Written by Bruno Moura <brunotm@gmail.com>  
 Changes and additional commands by Vegard Wærp <vegardw@gmail.com>
