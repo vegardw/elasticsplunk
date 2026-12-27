@@ -1,17 +1,16 @@
 {
-	"cluster1":{
-		"hosts": ["node1:9200", "node2:9200", "node3:9200"],
-		"tsfield": "@timestamp",
-		"use_ssl": false,
-		"verify_certs": false
-	},
-
-	"cluster2":{
-		"hosts": ["https://node1/elastic", "https://node2/elastic", "https://node3/elastic"],
-		"tsfield": "time",
-		"use_ssl": true,
-		"verify_certs": true,
-        "ca_cert": "/path/to/cert/ca.pem"
-	}
+    "lab-elasticsearch": {
+        "server": "elasticsearch",
+        "hosts": ["https://es1.example:9200", "https://es2.example:9200"],
+        "ca_file": "/opt/splunk/etc/auth/lab-ca.pem",
+        "login": "api_key"
+    },
+    "lab-wazuh": {
+        "server": "opensearch",
+        "hosts": ["https://indexer1.example:9200"],
+        "ca_file": "/opt/splunk/etc/auth/lab-ca.pem",
+        "login": "password",
+        "username": "splunk-reader",
+        "tsfield": "@timestamp"
+    }
 }
-
