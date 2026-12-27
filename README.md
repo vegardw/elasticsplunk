@@ -78,6 +78,8 @@ picker.
   with a message.
 - The timestamp is read as ISO 8601 text, or as milliseconds since 1970, Elasticsearch's default formats; a time
   without a zone is UTC. Events whose timestamp can't be read have an empty `_time`, with a warning.
+- An error ends the search with its message. Splunk shows only the message's first 256 characters; the whole
+  message is in the app's log, `index=_internal source=*elasticsplunk.log`.
 - The old options `earliest`, `latest`, `stype`, `scan`, `use_ssl` and `verify_certs` are gone: the time range comes
   from Splunk, hosts and TLS settings from the configuration, and indices have had no mapping types since
   Elasticsearch 7.
