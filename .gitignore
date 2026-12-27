@@ -1,2 +1,6 @@
 local/*
 *.pyc
+# Private agent/working material
+/notes/
+/STATUS.md
+/AGENTS.md
