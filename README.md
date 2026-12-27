@@ -1,17 +1,31 @@
-ElasticSplunk Search Command
+ElasticSplunk
 ====================================================
 
-A Search command to explore Elasticsearch data within Splunk.
+Search commands that query Elasticsearch, OpenSearch and Wazuh's index from Splunk:
 
-**State:** being ported to Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python 3.13.
-So far the bundled splunklib and urllib3 are current releases, the commands are registered for Splunk's newer search
-command protocol, `bin/elasticsplunk_client.py` talks to all three servers over urllib3, and
-`bin/elasticsplunk_config.py` reads the clusters' settings and secrets (Configuration, below). `ess`,
-`esscorrelate` and `essupdate` are ported, and tested against fake servers and on Splunk Enterprise 10.9 against
-Elasticsearch 9.6 and OpenSearch 3.10; `ess` also against Wazuh 5.0's index.
+- `ess` searches a cluster;
+- `esscorrelate` adds the matching documents to each record, like `lookup`;
+- `essupdate` writes fields of the records back into their documents.
+
+**State:** version 1.0.0, for Elasticsearch 9, OpenSearch 3 and Wazuh 5's index, on Splunk Enterprise with Python
+3.13. Tested against fake servers and on Splunk Enterprise 10.9 against Elasticsearch 9.6 and OpenSearch 3.10, `ess`
+also against Wazuh 5.0's index; not yet on Splunk Free. Searches written for 0.2 need changes: each command's section
+lists the options that are gone. The commands use Splunk's newer search command protocol and reach the servers over
+the bundled urllib3.
 
 # Requirements
 - Splunk Enterprise with Python 3.13: `default/commands.conf` sets `python.required = 3.13`. Developed for 10.9.
+
+# Installation
+A package is the app's folder, `elasticsplunk`, with `bin`, `default`, `metadata`, `static`, `README.md` and the
+licence files, without `tests`. From a clone of this repository:
+
+```
+git -c tar.umask=0022 archive --format=tar.gz --prefix=elasticsplunk/ -o elasticsplunk-1.0.0.tgz HEAD -- \
+    bin default metadata static README.md LICENSE LICENSE_splunk-sdk-python.txt LICENSE_urllib3.txt
+```
+
+Install it as any app from a file (Splunk Web: Apps, Manage Apps, Install app from file), then set up the clusters.
 
 # Configuration
 Each cluster has an entry in the app's `local/elasticsplunk.json`, under the name that searches give as `eaddr`.
@@ -194,7 +208,6 @@ The user in the configuration needs:
 # Included libraries
 - splunklib from splunk-sdk-python 3.0.2, and urllib3 2.8.1. Each comes with its `.dist-info` folder from the
   release's wheel: splunklib reads its own version from it for every request to Splunk.
-- elasticsearch-py 6.0.0, for `essupdate` until it is ported.
 
 # Tests
 From the repository root, with Python 3.13:
@@ -209,9 +222,12 @@ licence files), and that `default/commands.conf` uses only settings Splunk allow
 client in `bin/elasticsplunk_client.py` against a fake and against local servers on 127.0.0.1: paging, failover,
 errors, and TLS with a made-up CA, for which they need the `openssl` command (skipped without it). They try the
 settings in `bin/elasticsplunk_config.py` with made-up files, and the reading of secrets through splunklib against a
-fake splunkd on 127.0.0.1; its answers follow Splunk's REST API reference, not yet a real Splunk's. They run `ess` and
-`esscorrelate` as Splunk does, from a copy of the app with Splunk's messages on standard input, against a fake cluster
-on 127.0.0.1, and check that the search's session key appears in no output or log.
+fake splunkd on 127.0.0.1; its answers follow Splunk's REST API reference, not yet a real Splunk's. They run `ess`,
+`esscorrelate` and `essupdate` as Splunk does, from a copy of the app with Splunk's messages on standard input,
+against a fake cluster on 127.0.0.1, and check that the search's session key appears in no output or log.
+
+Splunk AppInspect 4.4 (`splunk-appinspect inspect`) finds no failures in the package. Its warnings are about Splunk
+Cloud, Python 2, search head clusters and the bundled libraries' code.
 
 # Examples
 

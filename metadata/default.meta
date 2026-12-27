@@ -1,3 +1,7 @@
+# The app: every role may use it, only admin adds objects to it
+[]
+access = read : [ * ], write : [ admin ]
+
 [commands]
 access = read : [ * ], write : [ admin ]
 export = system

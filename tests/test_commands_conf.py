@@ -75,9 +75,13 @@ class CommandsConfTest(unittest.TestCase):
 
     def test_only_admin_runs_the_writing_command(self):
         meta = configparser.ConfigParser(interpolation=None, default_section="default")
-        meta.read(ROOT / "metadata" / "default.meta", encoding="utf-8")
+        # The app's own stanza is [], a name configparser can't hold: read as [<app>].
+        text = (ROOT / "metadata" / "default.meta").read_text(encoding="utf-8")
+        meta.read_string(re.sub(r"(?m)^\[\]$", "[<app>]", text))
         self.assertEqual(meta["commands/essupdate"]["access"], "read : [ admin ], write : [ admin ]")
         self.assertEqual(meta["commands"]["access"], "read : [ * ], write : [ admin ]")
+        # Every role may use the app, only admin adds objects to it; AppInspect asks for this stanza.
+        self.assertEqual(meta["<app>"]["access"], "read : [ * ], write : [ admin ]")
 
 
 class ConfProblemsTest(unittest.TestCase):
