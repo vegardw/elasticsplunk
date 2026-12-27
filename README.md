@@ -72,7 +72,8 @@ picker.
   in time. With `no_timestamp=true` they come in index order.
 - Objects become dotted field names, lists several values; `true` and `false` stay words.
 - A list of fields needs quotes: Splunk splits an unquoted value at its commas, so `fields=message,host.name` gives
-  `ess` only `message`, and the rest is ignored.
+  `ess` only `message`. Words without a name in the arguments, which can be the rest of such a list, stop the command
+  with a message.
 - The timestamp is read as ISO 8601 text, or as milliseconds since 1970, Elasticsearch's default formats; a time
   without a zone is UTC. Events whose timestamp can't be read have an empty `_time`, with a warning.
 - The old options `earliest`, `latest`, `stype`, `scan`, `use_ssl` and `verify_certs` are gone: the time range comes
@@ -121,6 +122,7 @@ in `local/elasticsplunk.json` as the table, in the search's time range.
 - One search per record, with no point in time: hits beyond the index's result window, 10,000 by default, aren't
   returned. Records with the same values are searched once; the last 1,000 sets of values are kept.
 - `esscorrelate` runs on the search head, where the configuration and the secrets are.
+- Lists need quotes, and words without a name stop the command, as with `ess`.
 - The old options `earliest`, `latest`, `stype`, `scan`, `use_ssl` and `verify_certs` are gone, as from `ess`.
 
 The user in the configuration needs the index privilege `read` (Elasticsearch) or the action group `read`

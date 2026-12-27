@@ -402,6 +402,15 @@ class EssRunTest(unittest.TestCase):
                 self.assertTrue(any(arg in text for _, text in messages), messages)
                 self.assertEqual(self.httpd.seen, [])
 
+    def test_words_without_a_name_refused(self):
+        # What an unquoted list may leave: Splunk splits fields=message,host.name at the comma
+        code, _, messages, _ = self.run_ess("eaddr=lab", "index=logs", "fields=message", "limit=2", "host.name")
+        self.assertEqual(code, 1)
+        self.assertEqual([tuple(m) for m in messages], [
+            ("ERROR", 'words without a name in the arguments: host.name. A list needs quotes, as in fields="a,b": '
+                      'Splunk splits an unquoted value at its commas')])
+        self.assertEqual(self.httpd.seen, [])
+
     def test_eaddr_required(self):
         code, _, messages, _ = self.run_ess("index=logs")
         self.assertEqual(code, 1)

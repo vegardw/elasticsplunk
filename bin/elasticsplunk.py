@@ -36,6 +36,14 @@ KEEP_ALIVE = "5m"  # between pages, which Splunk may ask for some time apart
 NUMBER = re.compile(r"-?\d+(\.\d+)?\Z")
 
 
+def refuse_stray_words(words):
+    """Refuse words without a name in a command's arguments, which splunklib gives as fieldnames: the commands take
+    none, and Splunk splits an unquoted value at its commas, so they may be the rest of an unquoted list."""
+    if words:
+        raise ConfigError(f"words without a name in the arguments: {' '.join(words)}. A list needs quotes, as in "
+                          f'fields="a,b": Splunk splits an unquoted value at its commas')
+
+
 def flatten(value, prefix="", fields=None):
     """Splunk fields from a document: objects become dotted names, lists (of objects too) several values."""
     if fields is None:
@@ -172,6 +180,7 @@ class ElasticSplunk(GeneratingCommand):
     def generate(self):
         """Generate events to Splunk"""
         try:
+            refuse_stray_words(self.fieldnames)
             cluster = elasticsplunk_config.cluster(self.eaddr)
             info = self.metadata.searchinfo
             service = elasticsplunk_config.splunk_service(info) if cluster.login else None

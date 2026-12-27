@@ -28,7 +28,7 @@ import sys
 from splunklib.searchcommands import Configuration, Option, StreamingCommand, dispatch, validators
 
 import elasticsplunk_config
-from elasticsplunk import epoch, flatten, search_body, source_value  # ess's helpers; its dispatch() needs __main__
+from elasticsplunk import epoch, flatten, refuse_stray_words, search_body, source_value  # ess runs only as __main__
 from elasticsplunk_client import ClientError, ConfigError
 
 PREFIX = "es."
@@ -128,6 +128,7 @@ class ElasticSplunkCorrelate(StreamingCommand):
     def _setup(self):
         """The settings, the request body without the correlation, and the cache; the client comes with the first
         search. Splunk sends the records in chunks, and stream() runs once for each."""
+        refuse_stray_words(self.fieldnames)
         cluster = elasticsplunk_config.cluster(self.eaddr)
         info = self.metadata.searchinfo
         tsfield = self.tsfield or cluster.tsfield

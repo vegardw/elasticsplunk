@@ -271,6 +271,8 @@ class CorrelateRunTest(unittest.TestCase):
     def test_options_refused(self):
         for args, text in ((["correlate_fields=user", "limit=10001"], "Illegal value: limit=10001"),
                            (["correlate_fields=user", "earliest=-1h"], "Unrecognized option: earliest=-1h"),
+                           (["correlate_fields=user", "fields=a", "b", "c"],
+                            "words without a name in the arguments: b c. A list needs quotes"),
                            ([], "correlate_fields")):
             with self.subTest(args=args):
                 code, _, messages, _ = self.run_correlate(args, [{"user": "alice"}])
